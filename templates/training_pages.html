@@ -1,0 +1,179 @@
+{{define "body"}}
+<div class="col-sm-9 col-sm-offset-3 col-md-10 col-md-offset-2 main">
+    <h1 class="page-header">
+        Training Pages
+    </h1>
+    <div id="flashes" class="row"></div>
+    <div class="gf-var-note">
+        <div class="gf-var-ico"><i class="fa fa-graduation-cap"></i></div>
+        <div>
+            <b>Teachable moment</b> — this page is shown to a recipient right after they fall for a simulation
+            (submitted data, or clicked a link on a no-form page). Use it to explain that it was a test and
+            highlight the red flags. Personalize with <code class="qr">{{"{{"}}.FirstName{{"}}"}}</code>.
+        </div>
+    </div>
+    <div class="row">
+        <button type="button" class="btn btn-primary" onclick="edit(-1)" data-toggle="modal" data-backdrop="static"
+            data-target="#modal"><i class="fa fa-plus"></i> New Training Page</button>
+    </div>
+    &nbsp;
+    <div id="loading">
+        <i class="fa fa-spinner fa-spin fa-4x"></i>
+    </div>
+    <div id="emptyMessage" class="row" style="display:none;">
+        <div class="alert alert-info">
+            No training pages yet. Let's create one!
+        </div>
+    </div>
+    <div class="row">
+        <table id="trainingTable" class="table" style="display:none;">
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Last Modified Date</th>
+                    <th class="col-md-2 no-sort"></th>
+                </tr>
+            </thead>
+            <tbody>
+            </tbody>
+        </table>
+    </div>
+</div>
+<!-- Modal -->
+<div class="modal fade" id="modal" tabindex="-1" role="dialog" aria-labelledby="modalLabel">
+    <div class="modal-dialog modal-lg" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close" onclick="dismiss()"><span
+                        aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="modalLabel">New Training Page</h4>
+            </div>
+            <div class="modal-body">
+                <div class="row" id="modal.flashes"></div>
+                <label class="control-label" for="name">Name:</label>
+                <div class="form-group">
+                    <input type="text" class="form-control" placeholder="Training page name" id="name" autofocus />
+                </div>
+                <label class="control-label" for="html_editor">HTML:</label>
+                <div class="tab-content">
+                    <div role="tabpanel" class="tab-pane active" id="html">
+                        <textarea id="html_editor"></textarea>
+                    </div>
+                </div>
+                <hr>
+                <label class="control-label">Quiz
+                    <small class="text-muted">(optional — shown as questions below the training content)</small>
+                </label>
+                <div class="panel panel-default" style="margin-top:8px;background:#f9fafb;">
+                    <div class="panel-body">
+                        <div style="margin-bottom:10px;"><i class="fa fa-magic"></i> <b>AI Generate Quiz</b>
+                            <small class="text-muted">— สร้างคำถามจากเนื้อหา training ด้านบนอัตโนมัติ</small>
+                        </div>
+                        <div class="row">
+                            <div class="col-sm-12" style="margin-bottom:10px;">
+                                <label class="control-label" for="ai_quiz_topic">Focus topic (optional)</label>
+                                <input type="text" class="form-control" id="ai_quiz_topic"
+                                    placeholder="เช่น การสังเกต URL ปลอม — เว้นว่างได้ (อิงเนื้อหาทั้งหมด)">
+                            </div>
+                        </div>
+                        <div class="row">
+                            <div class="col-sm-3">
+                                <label class="control-label" for="ai_quiz_count">จำนวนข้อ</label>
+                                <select id="ai_quiz_count" class="form-control">
+                                    <option value="3">3 ข้อ</option>
+                                    <option value="5" selected>5 ข้อ</option>
+                                    <option value="10">10 ข้อ</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-3">
+                                <label class="control-label" for="ai_quiz_difficulty">ความยาก</label>
+                                <select id="ai_quiz_difficulty" class="form-control">
+                                    <option value="easy">ง่าย</option>
+                                    <option value="medium" selected>ปานกลาง</option>
+                                    <option value="hard">ยาก</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-3">
+                                <label class="control-label" for="ai_quiz_language">ภาษา</label>
+                                <select id="ai_quiz_language" class="form-control">
+                                    <option value="Thai" selected>ไทย</option>
+                                    <option value="English">English</option>
+                                </select>
+                            </div>
+                            <div class="col-sm-3">
+                                <label class="control-label" for="ai_quiz_model">โมเดล</label>
+                                <select id="ai_quiz_model" class="form-control" title="AI model">
+                                    <optgroup label="Claude">
+                                        <option value="claude-sonnet-5" selected>Claude Sonnet 5</option>
+                                    </optgroup>
+                                    <optgroup label="OpenAI">
+                                        <option value="gpt-5.6-luna">GPT-5.6 Luna</option>
+                                        <option value="gpt-5.6-terra">GPT-5.6 Terra</option>
+                                    </optgroup>
+                                    <optgroup label="Gemini">
+                                        <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                                        <option value="gemini-3.7-flash">Gemini 3.7 Flash</option>
+                                        <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option>
+                                    </optgroup>
+                                    <optgroup label="DeepSeek">
+                                        <option value="deepseek-v4-pro">DeepSeek v4 Pro</option>
+                                        <option value="deepseek-v4-flash">DeepSeek v4 Flash</option>
+                                    </optgroup>
+                                    <optgroup label="Meta">
+                                        <option value="llama-4-maverick">Llama 4 Maverick</option>
+                                        <option value="llama-4-scout">Llama 4 Scout</option>
+                                    </optgroup>
+                                    <optgroup label="Mistral">
+                                        <option value="mistral-large-2512">Mistral Large</option>
+                                        <option value="mistral-medium-3">Mistral Medium 3</option>
+                                        <option value="mistral-small-2603">Mistral Small</option>
+                                    </optgroup>
+                                    <optgroup label="Qwen">
+                                        <option value="qwen3.7-max">Qwen 3.7 Max</option>
+                                        <option value="qwen3.7-plus">Qwen 3.7 Plus</option>
+                                        <option value="qwen3.6-flash">Qwen 3.6 Flash</option>
+                                    </optgroup>
+                                    <optgroup label="xAI">
+                                        <option value="grok-4.5">Grok 4.5</option>
+                                    </optgroup>
+                                    <optgroup label="MiniMax">
+                                        <option value="minimax-m3">MiniMax M3</option>
+                                    </optgroup>
+                                    <optgroup label="MoonshotAI">
+                                        <option value="kimi-k3">Kimi K3</option>
+                                    </optgroup>
+                                    <optgroup label="Nova (AWS)">
+                                        <option value="nova-pro-v1">Nova Pro</option>
+                                        <option value="nova-2-lite-v1">Nova 2 Lite</option>
+                                    </optgroup>
+                                </select>
+                            </div>
+                        </div>
+                        <div style="margin-top:12px;">
+                            <button type="button" class="btn btn-primary btn-sm" id="ai_quiz_generate">
+                                <i class="fa fa-magic"></i> Generate Quiz</button>
+                            <span id="ai_quiz_status" style="margin-left:10px;"></span>
+                        </div>
+                        <div class="text-muted" style="margin-top:8px;font-size:12px;">
+                            คำถามที่สร้างจะถูกเพิ่มต่อท้าย quiz ด้านล่าง — แก้ไข/ลบได้
+                        </div>
+                    </div>
+                </div>
+                <div id="quizBuilder"></div>
+                <button type="button" class="btn btn-default btn-sm" id="addQuestionBtn">
+                    <i class="fa fa-plus"></i> Add question</button>
+            </div>
+            <div class="modal-footer">
+                <button type="button" data-dismiss="modal" class="btn btn-default" onclick="dismiss()">Cancel</button>
+                <button type="button" class="btn btn-primary" id="modalSubmit">Save Page</button>
+            </div>
+        </div>
+    </div>
+</div>
+{{end}}
+{{define "scripts"}}
+<script src="/js/src/vendor/ckeditor/ckeditor.js"></script>
+<script src="/js/src/vendor/ckeditor/adapters/jquery.js"></script>
+<script src="/js/dist/app/autocomplete.min.js"></script>
+<script src="/js/dist/app/training_pages.min.js"></script>
+{{end}}

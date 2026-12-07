@@ -1,0 +1,178 @@
+{{define "body"}}
+<div class="col-sm-9 col-sm-offset-3 col-md-10 col-md-offset-2 main">
+    <h1 class="page-header">
+        Sending Profiles
+    </h1>
+    <div id="flashes" class="row"></div>
+    <div class="row">
+        <button type="button" class="btn btn-primary" onclick="edit(-1)" data-toggle="modal" data-backdrop="static"
+            data-target="#modal"><i class="fa fa-plus"></i> New Profile</button>
+    </div>
+    &nbsp;
+    <div id="loading">
+        <i class="fa fa-spinner fa-spin fa-4x"></i>
+    </div>
+    <div id="emptyMessage" class="row" style="display:none;">
+        <div class="alert alert-info">
+            No profiles created yet. Let's create one!
+        </div>
+    </div>
+    <div class="row">
+        <table id="profileTable" class="table" style="display:none;">
+            <thead>
+                <tr>
+                    <th class="col-md-4">Name</th>
+                    <th>Interface Type</th>
+                    <th>Last Modified Date</th>
+                    <th class="col-md-2 no-sort"></th>
+                </tr>
+            </thead>
+            <tbody>
+            </tbody>
+        </table>
+    </div>
+</div>
+<!-- Modal -->
+<div class="modal fade" id="modal" tabindex="-1" role="dialog" aria-labelledby="modalLabel">
+    <div class="modal-dialog" role="document">
+        <div class="modal-content">
+            <!-- New Template Modal -->
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close" onclick="dismiss()"><span
+                        aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="profileModalLabel">New Sending Profile</h4>
+            </div>
+            <div class="modal-body">
+                <div class="row" id="modal.flashes"></div>
+                <form>
+                    <div class="form-group">
+                        <label class="control-label" for="name">Name:</label>
+                        <input type="text" class="form-control" placeholder="Profile name" id="name" autofocus />
+                        <label class="control-label" for="interface_type">Interface Type:</label>
+                        <select class="form-control" id="interface_type">
+                            <option value="SMTP">SMTP (Email)</option>
+                            <option value="LINE">LINE (Messaging API)</option>
+                            <option value="SMS">SMS (Android Gateway)</option>
+                        </select>
+                    </div>
+                    <div id="smtp_fields">
+                    <div class="form-group">
+                        <label class="control-label" for="from">SMTP From: <i class="fa fa-question-circle"
+                                data-toggle="tooltip" data-placement="right" title="Set this to an email address from your sending domain to bypass SPF-checks. You can set the Envelope Sender in Email Templates. The Envelope Sender is shown to the user."></i></label>
+                        <input type="text" class="form-control" placeholder="test@example.com" id="from"
+                            required />
+                        <label class="control-label" for="host">Host:</label>
+                        <input type="text" class="form-control" placeholder="smtp.example.com:25" id="host" required />
+                        <label class="control-label" for="username">Username:</label>
+                        <input type="text" class="form-control" placeholder="Username" id="username" />
+                        <label class="control-label" for="password">Password:</label>
+                        <input type="password" class="form-control" placeholder="Password" id="password" />
+                        <div class="checkbox checkbox-primary">
+                            <input id="ignore_cert_errors" type="checkbox" checked>
+                            <label for="ignore_cert_errors">Ignore Certificate Errors <i class="fa fa-question-circle"
+                                    data-toggle="tooltip" data-placement="right" title="Ignore common certificate errors such as self-signed certs (exposes you to MiTM attacks - use carefully!)"></i></label>
+                        </div>
+                    </div>
+                    <fieldset class="form-group">
+                        <label class="control-label input-group">Email Headers:</label>
+                        <div class="col-md-4">
+                            <input type="text" class="form-control" name="headerKey" id="headerKey" placeholder="X-Custom-Header">
+                        </div>
+                        <div class="col-md-4">
+                            <input type="text" class="form-control" name="headerValue" id="headerValue" placeholder='{{"{{"}}.URL{{"}}"}}-gishflow'>
+                        </div>
+                        <div class="col-md-2">
+                            <button id="addCustomHeader" class="btn btn-default btn-headers" type="button"><i class="fa fa-plus"></i> Add
+                                Custom Header</button>
+                        </div>
+                    </fieldset>
+                    <table id="headersTable" class="table table-hover table-striped table-condensed">
+                        <thead>
+                            <tr>
+                                <th>Header</th>
+                                <th>Value</th>
+                                <th class="no-sort"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                        </tbody>
+                    </table>
+                    <button type="button" data-toggle="modal" data-backdrop="static" data-target="#sendTestEmailModal"
+                        class="btn btn-primary"><i class="fa fa-envelope"></i> Send Test Email</button>
+                    </div>
+                    <div id="line_fields" style="display:none;">
+                        <div class="form-group">
+                            <label class="control-label" for="line_token">LINE Channel Access Token:</label>
+                            <input type="password" class="form-control" id="line_token" placeholder="Long-lived channel access token" autocomplete="new-password" />
+                            <p class="help-block">From LINE Developers &rarr; your Messaging API channel. Recipients must have added your Official Account as a friend to receive messages.</p>
+                            <label class="control-label" for="line_secret">Channel Secret <small class="text-muted">(optional)</small>:</label>
+                            <input type="password" class="form-control" id="line_secret" placeholder="Channel secret (for webhook signature verification)" autocomplete="new-password" />
+                            <p class="help-block">Optional. Set it to verify the <code class="qr">/line/webhook</code> signature so only genuine LINE requests are accepted when auto-collecting userIds.</p>
+                        </div>
+                    </div>
+                    <div id="sms_fields" style="display:none;">
+                        <div class="form-group">
+                            <label class="control-label" for="sms_host">Gateway URL:</label>
+                            <input type="text" class="form-control" id="sms_host" placeholder="http://192.168.1.45:8080" />
+                            <p class="help-block">Send SMS for free through your own Android phone's SIM, using the <a href="https://github.com/capcom6/android-sms-gateway" target="_blank" rel="noopener">"SMS Gateway"</a> app in Local Server mode. Enter the <code>http://</code> URL the app shows &mdash; the phone must be on the same Wi-Fi/LAN as this server. The fields below are that app's Basic-auth credentials (leave blank if the app has none).</p>
+                            <label class="control-label" for="sms_key">Gateway Username <small class="text-muted">(optional)</small>:</label>
+                            <input type="text" class="form-control" id="sms_key" placeholder="gateway app username" />
+                            <label class="control-label" for="sms_secret">Gateway Password <small class="text-muted">(optional)</small>:</label>
+                            <input type="password" class="form-control" id="sms_secret" placeholder="gateway app password" autocomplete="new-password" />
+                            <p class="help-block">SMS is limited to ~160 characters, so keep the template text short.</p>
+                            <div class="checkbox checkbox-primary">
+                                <input id="sms_mock" type="checkbox" checked>
+                                <label for="sms_mock">Mock mode &mdash; log only, don't actually send (no SMS credits/SIM used). Turn off to send for real.</label>
+                            </div>
+                        </div>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button type="button" data-dismiss="modal" class="btn btn-default" onclick="dismiss()">Cancel</button>
+                <button type="button" class="btn btn-primary" id="modalSubmit">Save Profile</button>
+            </div>
+        </div>
+    </div>
+</div>
+<!-- Send Test Email Modal -->
+<div class="modal" id="sendTestEmailModal" tabindex="-1" role="dialog" aria-labelledby="modalLabel">
+    <div class="modal-dialog" role="document">
+        <div class="modal-content">
+            <!-- New Email Modal -->
+            <div class="modal-header">
+                <button type="button" class="close" data-dismiss="modal" aria-label="Close"><span aria-hidden="true">&times;</span></button>
+                <h4 class="modal-title" id="sendTestEmailModalTitle">Send Test Email</h4>
+            </div>
+            <div class="modal-body">
+                <div class="row" id="sendTestEmailModal.flashes"></div>
+                <div class="row">
+                    <div class="col-sm-12">
+                        <label class="control-label" for="to">Send Test Email to:</label>
+                    </div>
+                    <br>
+                    <div class="col-sm-2">
+                        <input type="text" class="form-control" placeholder="First Name" name="to_first_name">
+                    </div>
+                    <div class="col-sm-2">
+                        <input type="text" class="form-control" placeholder="Last Name" name="to_last_name">
+                    </div>
+                    <div class="col-sm-4">
+                        <input type="email" class="form-control" placeholder="Email" name="to_email" required>
+                    </div>
+                    <div class="col-sm-4">
+                        <input type="text" class="form-control" placeholder="Position" name="to_position">
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" data-dismiss="modal" class="btn btn-default">Cancel</button>
+                <button type="button" class="btn btn-primary" id="sendTestModalSubmit" onclick="sendTestEmail()"><i
+                        class="fa fa-envelope"></i> Send</button>
+            </div>
+        </div>
+    </div>
+</div>
+{{end}} {{define "scripts"}}
+<script src="/js/dist/app/sending_profiles.min.js"></script>
+{{end}}

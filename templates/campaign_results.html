@@ -1,0 +1,141 @@
+{{define "body"}}
+<div class="col-sm-9 col-sm-offset-3 col-md-10 col-md-offset-2 main">
+    <div id="loading">
+        <i class="fa fa-spinner fa-spin fa-4x"></i>
+    </div>
+    <div style="display:none;" id="campaignResults">
+        <h1 class="page-header" id="page-title">Results for campaign.name</h1>
+
+        <!-- Action bar -->
+        <div class="gf-actionbar">
+            <a href="/campaigns" class="btn btn-default">
+                <i class="fa fa-arrow-circle-o-left"></i> Back
+            </a>
+            <div class="btn-group">
+                <button type="button" id="exportButton" class="btn btn-default dropdown-toggle" data-toggle="dropdown"
+                    aria-haspopup="true" aria-expanded="true">
+                    <i class="fa fa-file-excel-o"></i> Export CSV
+                    <i class="fa fa-caret-down"></i>
+                </button>
+                <ul class="dropdown-menu" aria-labelledby="exportButton">
+                    <li><a href="#" onclick="exportAsCSV('results')">Results</a></li>
+                    <li><a href="#" onclick="exportAsCSV('events')">Raw Events</a></li>
+                </ul>
+            </div>
+            <button id="complete_button" type="button" class="btn btn-blue" data-toggle="tooltip" onclick="completeCampaign()">
+                <i class="fa fa-flag-checkered"></i> Complete
+            </button>
+            <button id="refresh_btn" type="button" class="btn btn-default" data-toggle="tooltip" onclick="refresh()">
+                <i class="fa fa-refresh"></i> Refresh
+            </button>
+            <button type="button" class="btn btn-danger" data-toggle="tooltip" onclick="deleteCampaign()">
+                <i class="fa fa-trash-o"></i> Delete
+            </button>
+            <span id="refresh_message">
+                <i class="fa fa-spin fa-spinner"></i> Refreshing
+            </span>
+        </div>
+
+        <!-- Timeline -->
+        <div class="panel gf-card">
+            <div class="panel-heading">Campaign timeline<span class="gf-sub">events over time</span></div>
+            <div class="panel-body">
+                <div id="timeline_chart"></div>
+            </div>
+        </div>
+
+        <!-- Engagement funnel -->
+        <div class="gf-stat-row">
+            <div class="gf-stat">
+                <div class="gf-stat-head"><span class="gf-dot" style="background:var(--gf-sent)"></span>Sent</div>
+                <div id="sent_chart" class="gf-donut" style="height:170px;"></div>
+            </div>
+            <div class="gf-stat">
+                <div class="gf-stat-head"><span class="gf-dot" style="background:var(--gf-opened)"></span>Opened</div>
+                <div id="opened_chart" class="gf-donut" style="height:170px;"></div>
+            </div>
+            <div class="gf-stat">
+                <div class="gf-stat-head"><span class="gf-dot" style="background:var(--gf-clicked)"></span>Clicked</div>
+                <div id="clicked_chart" class="gf-donut" style="height:170px;"></div>
+            </div>
+            <div class="gf-stat">
+                <div class="gf-stat-head"><span class="gf-dot" style="background:var(--gf-red)"></span>Submitted data</div>
+                <div id="submitted_data_chart" class="gf-donut" style="height:170px;"></div>
+            </div>
+            <div class="gf-stat">
+                <div class="gf-stat-head"><span class="gf-dot" style="background:var(--gf-green)"></span>Reported</div>
+                <div id="reported_chart" class="gf-donut" style="height:170px;"></div>
+            </div>
+            <div class="gf-stat" id="qr_stat" style="display:none;">
+                <div class="gf-stat-head"><span class="gf-dot" style="background:#5e5ce6"></span>QR Scanned</div>
+                <div id="qr_scanned_chart" class="gf-donut" style="height:170px;"></div>
+            </div>
+        </div>
+
+        <!-- Engagement timing -->
+        <div class="panel gf-card" id="timingPanel" style="display:none;">
+            <div class="panel-heading">Engagement timing<span class="gf-sub">how fast recipients reacted</span></div>
+            <div class="panel-body">
+                <div class="gf-timing-kpis">
+                    <div class="gf-timing-kpi">
+                        <div class="gf-timing-label">Median time to open</div>
+                        <div class="gf-timing-value" id="kpiOpen">&mdash;</div>
+                    </div>
+                    <div class="gf-timing-kpi">
+                        <div class="gf-timing-label">Median time to click</div>
+                        <div class="gf-timing-value" id="kpiClick">&mdash;</div>
+                    </div>
+                    <div class="gf-timing-kpi">
+                        <div class="gf-timing-label">Fastest click</div>
+                        <div class="gf-timing-value" id="kpiFastest">&mdash;</div>
+                    </div>
+                    <div class="gf-timing-kpi">
+                        <div class="gf-timing-label">Median time to submit</div>
+                        <div class="gf-timing-value" id="kpiSubmit">&mdash;</div>
+                    </div>
+                </div>
+                <div id="clickHistogram" style="height:220px; margin-top:10px;"></div>
+            </div>
+        </div>
+
+        <!-- Targets map -->
+        <div class="row" id="resultsMapContainer">
+            <div class="col-md-7">
+                <div class="panel gf-card">
+                    <div class="panel-heading">Targets map</div>
+                    <div class="panel-body">
+                        <div id="resultsMap"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Recipient details -->
+        <div class="panel gf-card">
+            <div class="panel-heading">Recipient details<span class="gf-sub">per-recipient status</span></div>
+            <table id="resultsTable" class="table" style="margin-bottom:0;">
+                <thead>
+                    <tr>
+                        <th>Result ID</th>
+                        <th class="no-sort"></th>
+                        <th>First Name</th>
+                        <th>Last Name</th>
+                        <th>Email</th>
+                        <th>Position</th>
+                        <th>Status</th>
+                        <th class="text-center">Reported</th>
+                        <th>LINE userId</th>
+                        <th>Phone</th>
+                        <th class="text-center">Quiz</th>
+                    </tr>
+                </thead>
+                <tbody>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <div id="flashes" class="row"></div>
+</div>
+{{end}} {{define "scripts"}}
+<script src="/js/dist/app/campaign_results.min.js?v=qr1"></script>
+{{end}}
