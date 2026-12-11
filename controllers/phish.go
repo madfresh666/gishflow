@@ -129,6 +129,14 @@ func (ps *PhishingServer) registerRoutes() {
 	router.HandleFunc("/{path:.*}/track", ps.TrackHandler)
 	router.HandleFunc("/{path:.*}/report", ps.ReportHandler)
 	router.HandleFunc("/report", ps.ReportHandler)
+
+	// GishFlow thesis: multi-step attack-chain pages. Registered before
+	// the catch-all so /{path:.*} doesn't swallow them. See
+	// doc/thesis/multistep-chain-design.md section 6.
+	router.HandleFunc("/chain/{rid}/login", ps.ChainLoginHandler)
+	router.HandleFunc("/chain/{rid}/otp", ps.ChainOTPHandler)
+	router.HandleFunc("/chain/{rid}/training", ps.ChainTrainingHandler)
+
 	router.HandleFunc("/{path:.*}", ps.PhishHandler)
 
 	// Setup GZIP compression
