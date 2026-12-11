@@ -1,3 +1,14 @@
+# Enforce LF for Go sources and formatting-sensitive files so gofmt in CI is not
+# fooled by CRLF checkouts on Windows (HANDOFF.md section 6).
+*.go              text eol=lf
+*.mod             text eol=lf
+*.sum             text eol=lf
+go.work*          text eol=lf
+Dockerfile        text eol=lf
+*.sh              text eol=lf
+*.yml             text eol=lf
+*.yaml            text eol=lf
+
 static/api-doc/* linguist-vendored
 static/bootstrap/* linguist-vendored
 static/css/* linguist-vendored

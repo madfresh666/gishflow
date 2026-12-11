@@ -10,11 +10,12 @@ RUN gulp
 
 
 # Build Golang binary
-FROM golang:1.15.2 AS build-golang
+FROM golang:1.21 AS build-golang
 
 WORKDIR /go/src/github.com/gophish/gophish
 COPY . .
-RUN go get -v && go build -v
+ENV CGO_ENABLED=1
+RUN go build -v
 
 
 # Runtime container
