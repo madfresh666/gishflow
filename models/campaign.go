@@ -33,6 +33,10 @@ type Campaign struct {
 	SMTPId        int64        `json:"-"`
 	SMTP          SMTP         `json:"smtp"`
 	URL           string       `json:"url"`
+	// ChainId names an AttackChain definition loaded from disk (see
+	// models/chain_registry.go). Empty means the campaign runs the
+	// legacy single-step funnel; the thesis treatment arm sets this.
+	ChainId string `json:"chain_id,omitempty"`
 }
 
 // CampaignResults is a struct representing the results from a campaign
