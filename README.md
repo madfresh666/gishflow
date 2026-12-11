@@ -17,8 +17,8 @@ College of Computing, Khon Kaen University.
 
 ## Features
 
-- **Multi-channel delivery** — Email, SMS (self-hosted Android gateway), LINE
-  (Official Account webhook that captures userId automatically), and QR code.
+- **Multi-channel delivery** — Email, LINE (Official Account webhook that
+  captures userId automatically), and QR code.
 - **AI-assisted content** — generates simulated pretext and quiz drafts via any
   OpenAI/Anthropic-compatible endpoint (e.g. KKU IntelSphere); an admin reviews
   before use.
@@ -82,7 +82,6 @@ When you clone or fork this project, set up **your own** credentials:
 | AI (pretext/quiz) | the `ai` block in `run-config.json` — `base_url`, `api_key`, `model`, `provider` |
 | Email (Amazon SES) | an Email sending profile (SMTP host/user/pass); configure SPF/DKIM/DMARC in DNS |
 | LINE | a LINE sending profile + channel access token; webhook → `/line/webhook` |
-| SMS | an SMS sending profile + your Android gateway URL |
 | Public URL | Cloudflare Tunnel or ngrok to `localhost:8080`, or a real domain (see DEPLOY.md) |
 
 `run-config.json`, `deploy/.env`, the SQLite database, and TLS keys are all listed in
