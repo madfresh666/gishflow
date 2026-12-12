@@ -83,6 +83,104 @@ func resultContribution(r Result) int {
 	return c
 }
 
+// chainResultContribution gives chain campaigns a richer severity than the
+// three-level resultContribution() scale. A victim who advanced to an
+// otp_submitted step is strictly worse off than one who stopped at a
+// form_shown, and the aggregate score should reflect that. The weight
+// scales linearly from riskOpen at the chain's entry step up to the full
+// riskSubmit at its terminal, with a small bump when the terminal step
+// captured a sensitive input (password or OTP). Mitigation flags from
+// the paired Result (reported / trained) are applied the same way as in
+// resultContribution so the chain path stays comparable to the legacy
+// score.
+//
+// Returns 0 (not applicable) when state or chain is nil, which lets
+// callers fall through to the status-based resultContribution for
+// legacy single-step campaigns without a branch.
+func chainResultContribution(state *ChainState, chain *AttackChain, r Result) int {
+	if state == nil || chain == nil || len(chain.Steps) == 0 {
+		return 0
+	}
+	depths := stepDepths(chain)
+	reached, ok := depths[state.CurrentStep]
+	if !ok {
+		return 0
+	}
+	maxDepth := 0
+	for _, d := range depths {
+		if d > maxDepth {
+			maxDepth = d
+		}
+	}
+	base := riskOpen
+	if maxDepth > 0 {
+		frac := float64(reached) / float64(maxDepth)
+		base = int(math.Round(float64(riskOpen) + frac*float64(riskSubmit-riskOpen)))
+	}
+	if s := chain.StepById(state.CurrentStep); s != nil {
+		for _, in := range s.Inputs {
+			if in.Type == InputPassword || in.Type == InputOTP {
+				base += 5
+				break
+			}
+		}
+	}
+	c := base
+	if r.Reported {
+		c += riskReport
+	}
+	if r.Trained {
+		c += riskTrained
+	}
+	if c < 0 {
+		c = 0
+	}
+	// Cap at riskMaxPerCampaign+10 so the sensitive-input bump cannot
+	// overflow 100 after normalization.
+	if c > riskMaxPerCampaign+10 {
+		c = riskMaxPerCampaign + 10
+	}
+	return c
+}
+
+// riskContributionFor returns the per-result risk contribution, preferring
+// the chain-aware weight when a matching ChainState is present and
+// falling back to the status-based resultContribution otherwise.
+func riskContributionFor(r Result, stateByResult map[int64]*ChainState) int {
+	if cs, ok := stateByResult[r.Id]; ok {
+		if chain := GetChain(cs.ChainId); chain != nil {
+			if c := chainResultContribution(cs, chain, r); c != 0 {
+				return c
+			}
+		}
+	}
+	return resultContribution(r)
+}
+
+// loadChainStatesForResults batch-loads chain states for a slice of
+// results so the risk aggregators can look them up in O(1). Returns an
+// empty map on any error so callers degrade gracefully to the legacy
+// per-result path — a missing chain state is observationally identical
+// to the campaign being legacy.
+func loadChainStatesForResults(results []Result) map[int64]*ChainState {
+	out := map[int64]*ChainState{}
+	if len(results) == 0 {
+		return out
+	}
+	ids := make([]int64, 0, len(results))
+	for _, r := range results {
+		ids = append(ids, r.Id)
+	}
+	states := []ChainState{}
+	if err := db.Where("result_id IN (?)", ids).Find(&states).Error; err != nil {
+		return out
+	}
+	for i := range states {
+		out[states[i].ResultId] = &states[i]
+	}
+	return out
+}
+
 // riskLevel maps a 0-100 score to a Low / Medium / High band.
 func riskLevel(score int) string {
 	switch {
@@ -114,6 +212,9 @@ func GetUserRiskScores(uid int64) ([]RiskScore, error) {
 	}
 	now := time.Now().UTC()
 	byEmail := map[string]*riskAgg{}
+	// Load every relevant chain state in one query so the per-result
+	// aggregation stays O(n).
+	stateByResult := loadChainStatesForResults(results)
 	for _, r := range results {
 		a, ok := byEmail[r.Email]
 		if !ok {
@@ -142,7 +243,7 @@ func GetUserRiskScores(uid int64) ([]RiskScore, error) {
 		}
 		// The score itself decays: an old action counts for less than a recent
 		// one, so a recipient's risk falls over time if they stop failing.
-		a.sum += float64(resultContribution(r)) * recencyWeight(r.ModifiedDate, now)
+		a.sum += float64(riskContributionFor(r, stateByResult)) * recencyWeight(r.ModifiedDate, now)
 		a.n++
 		a.rs.Campaigns = a.n
 	}
@@ -191,13 +292,14 @@ func GetRiskTrend(uid int64) ([]RiskTrendPoint, error) {
 	}
 	type agg struct{ sum, n int }
 	byCampaign := map[int64]*agg{}
+	stateByResult := loadChainStatesForResults(results)
 	for _, r := range results {
 		a, ok := byCampaign[r.CampaignId]
 		if !ok {
 			a = &agg{}
 			byCampaign[r.CampaignId] = a
 		}
-		a.sum += resultContribution(r)
+		a.sum += riskContributionFor(r, stateByResult)
 		a.n++
 	}
 	points := make([]RiskTrendPoint, 0, len(campaigns))
