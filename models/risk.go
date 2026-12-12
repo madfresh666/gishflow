@@ -9,20 +9,20 @@ import (
 // RiskScore represents a single recipient's aggregated susceptibility risk
 // across every campaign they have participated in.
 type RiskScore struct {
-	Email          string `json:"email"`
-	FirstName      string `json:"first_name"`
-	LastName       string `json:"last_name"`
-	Position       string `json:"position"`
-	Score          int    `json:"score"`
-	Level          string `json:"level"`
-	Campaigns      int    `json:"campaigns"`
-	Submitted      int    `json:"submitted"`
-	Clicked        int    `json:"clicked"`
-	Opened         int    `json:"opened"`
-	Reported       int    `json:"reported"`
-	Trained        int    `json:"trained"`
-	ReportCredits  int    `json:"report_credits"`  // from the report-phish ledger (C9)
-	CreditReducedBy int   `json:"credit_reduced_by"` // points subtracted from the score by credits
+	Email           string `json:"email"`
+	FirstName       string `json:"first_name"`
+	LastName        string `json:"last_name"`
+	Position        string `json:"position"`
+	Score           int    `json:"score"`
+	Level           string `json:"level"`
+	Campaigns       int    `json:"campaigns"`
+	Submitted       int    `json:"submitted"`
+	Clicked         int    `json:"clicked"`
+	Opened          int    `json:"opened"`
+	Reported        int    `json:"reported"`
+	Trained         int    `json:"trained"`
+	ReportCredits   int    `json:"report_credits"`    // from the report-phish ledger (C9)
+	CreditReducedBy int    `json:"credit_reduced_by"` // points subtracted from the score by credits
 }
 
 // GroupRisk represents the rolled-up risk for a group ("department").

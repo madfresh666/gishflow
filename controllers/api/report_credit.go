@@ -62,4 +62,3 @@ func (as *Server) ReportCredits(w http.ResponseWriter, r *http.Request) {
 		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusMethodNotAllowed)
 	}
 }
-
