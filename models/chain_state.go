@@ -29,6 +29,17 @@ type StepRecord struct {
 	Inputs    map[string]string `json:"inputs,omitempty"`
 }
 
+// QuizAnswer records one captured training-page quiz response. Choice
+// is the 0-indexed option the victim picked; Correct is pre-computed
+// at submit time against the chain's declared correct index so the
+// analytics endpoint does not need the chain file to roll up the
+// answer rate.
+type QuizAnswer struct {
+	Choice     int       `json:"choice"`
+	Correct    bool      `json:"correct"`
+	AnsweredAt time.Time `json:"answered_at"`
+}
+
 // ChainState is the gorm model for the per-victim state machine. The
 // steps log is serialised as JSON in the StepsReached column rather than
 // a child table; v1 analytics never queries inside the log so a single
@@ -41,6 +52,7 @@ type ChainState struct {
 	ChainId      string    `json:"chain_id"`
 	CurrentStep  string    `json:"current_step"`
 	StepsReached string    `json:"-" gorm:"column:steps_reached"`
+	QuizAnswersJ string    `json:"-" gorm:"column:quiz_answers"`
 	StartedAt    time.Time `json:"started_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 
@@ -48,6 +60,10 @@ type ChainState struct {
 	// LoadSteps() and is gorm-ignored so callers don't accidentally
 	// round-trip stale data back to the DB.
 	StepsList []StepRecord `json:"steps_reached" gorm:"-"`
+
+	// QuizAnswers is the decoded form of QuizAnswersJ, keyed by step id.
+	// Populated by LoadSteps() alongside StepsList.
+	QuizAnswers map[string]QuizAnswer `json:"quiz_answers,omitempty" gorm:"-"`
 }
 
 // TableName tells gorm which table this struct maps to.
@@ -104,20 +120,67 @@ func GetOrCreateChainState(campaignID, resultID int64, chain *AttackChain) (*Cha
 	return &cs, nil
 }
 
-// LoadSteps hydrates StepsList from the JSON-encoded StepsReached column.
-// Safe to call on a freshly-fetched row or on an empty new row (empty
-// StepsReached decodes to a nil slice).
+// LoadSteps hydrates StepsList from the JSON-encoded StepsReached column
+// and QuizAnswers from the quiz_answers column. Safe to call on a
+// freshly-fetched row or on an empty new row (empty values decode to
+// nil maps/slices).
 func (cs *ChainState) LoadSteps() error {
 	if cs.StepsReached == "" {
 		cs.StepsList = nil
+	} else {
+		var out []StepRecord
+		if err := json.Unmarshal([]byte(cs.StepsReached), &out); err != nil {
+			return fmt.Errorf("chain_state: decode steps_reached: %w", err)
+		}
+		cs.StepsList = out
+	}
+	if cs.QuizAnswersJ == "" {
+		cs.QuizAnswers = nil
 		return nil
 	}
-	var out []StepRecord
-	if err := json.Unmarshal([]byte(cs.StepsReached), &out); err != nil {
-		return fmt.Errorf("chain_state: decode steps_reached: %w", err)
+	var qa map[string]QuizAnswer
+	if err := json.Unmarshal([]byte(cs.QuizAnswersJ), &qa); err != nil {
+		return fmt.Errorf("chain_state: decode quiz_answers: %w", err)
 	}
-	cs.StepsList = out
+	cs.QuizAnswers = qa
 	return nil
+}
+
+// RecordQuizAnswer stores a victim's quiz response for the given step,
+// pre-computing correctness against the chain's declared answer. A
+// repeat submission for the same step overwrites the earlier answer so
+// the analytics reflect the victim's final attempt. Returns an error
+// when the step has no quiz — callers should check the chain before
+// serving the form.
+func (cs *ChainState) RecordQuizAnswer(chain *AttackChain, stepId string, choice int) error {
+	if chain == nil {
+		return errors.New("chain_state: chain is nil")
+	}
+	step := chain.StepById(stepId)
+	if step == nil {
+		return ErrStepNotInChain
+	}
+	if step.Quiz == nil {
+		return fmt.Errorf("chain_state: step %q has no quiz", stepId)
+	}
+	if choice < 0 || choice >= len(step.Quiz.Choices) {
+		return fmt.Errorf("chain_state: step %q quiz choice %d out of range", stepId, choice)
+	}
+	if cs.QuizAnswers == nil {
+		cs.QuizAnswers = map[string]QuizAnswer{}
+	}
+	cs.QuizAnswers[stepId] = QuizAnswer{
+		Choice:     choice,
+		Correct:    choice == step.Quiz.Correct,
+		AnsweredAt: time.Now().UTC(),
+	}
+	raw, err := json.Marshal(cs.QuizAnswers)
+	if err != nil {
+		return fmt.Errorf("chain_state: encode quiz_answers: %w", err)
+	}
+	cs.QuizAnswersJ = string(raw)
+	cs.UpdatedAt = time.Now().UTC()
+	return db.Save(cs).Error
 }
 
 // appendStep adds a StepRecord to the in-memory list and re-serialises
@@ -201,27 +264,45 @@ func (cs *ChainState) Advance(chain *AttackChain, stepId string, inputs map[stri
 	return db.Save(cs).Error
 }
 
-// stepDepths returns a map of step id -> distance from the entry step,
-// used by Advance() to tell whether a target step is ahead of or behind
-// CurrentStep. Steps that are not reachable from the entry are absent
-// from the map; the validator already guarantees that no such steps exist
-// in a well-formed chain.
+// stepDepths returns a map of step id -> shortest-path distance from the
+// entry step, used by Advance() to tell whether a target step is ahead
+// of or behind CurrentStep. Steps that are not reachable from the entry
+// are absent from the map; the validator already guarantees that no such
+// steps exist in a well-formed chain.
+//
+// v2 of the DSL can branch (Step.Branches), so a step may have multiple
+// successors. BFS computes the shortest-path depth from the entry so
+// Advance's monotonic check still enforces forward motion even when two
+// paths of unequal length share a step.
 func stepDepths(chain *AttackChain) map[string]int {
 	depths := map[string]int{}
 	entry := chain.EntryStep()
 	if entry == nil {
 		return depths
 	}
-	depth := 0
-	cur := entry.Id
-	for cur != "" {
-		depths[cur] = depth
+	queue := []string{entry.Id}
+	depths[entry.Id] = 0
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
 		s := chain.StepById(cur)
-		if s == nil || s.Next == "" {
-			return depths
+		if s == nil {
+			continue
 		}
-		cur = s.Next
-		depth++
+		successors := make([]string, 0, 1+len(s.Branches))
+		if s.Next != "" {
+			successors = append(successors, s.Next)
+		}
+		for _, b := range s.Branches {
+			successors = append(successors, b.Next)
+		}
+		for _, next := range successors {
+			if _, seen := depths[next]; seen {
+				continue
+			}
+			depths[next] = depths[cur] + 1
+			queue = append(queue, next)
+		}
 	}
 	return depths
 }
@@ -265,10 +346,20 @@ func hashCapture(raw string) string {
 
 // ChainStepCounts is the per-step occupancy returned by the analytics
 // endpoint — how many victims stopped at each step of a chain.
+// QuizStats reports attempts and correct answers per step so dashboards
+// can show a learning-check completion rate alongside the funnel.
 type ChainStepCounts struct {
-	ChainId string         `json:"chain_id"`
-	Counts  map[string]int `json:"counts"`
-	Total   int            `json:"total"`
+	ChainId   string                `json:"chain_id"`
+	Counts    map[string]int        `json:"counts"`
+	Total     int                   `json:"total"`
+	QuizStats map[string]QuizResult `json:"quiz_stats,omitempty"`
+}
+
+// QuizResult is the rolled-up quiz outcome for one step across every
+// victim who saw that step's training page.
+type QuizResult struct {
+	Attempts int `json:"attempts"`
+	Correct  int `json:"correct"`
 }
 
 // GetChainFunnel returns per-step occupancy across all ChainStates of a
@@ -284,14 +375,26 @@ func GetChainFunnel(campaignID int64) (ChainStepCounts, error) {
 	if err := db.Where("campaign_id = ?", campaignID).Find(&rows).Error; err != nil {
 		return ChainStepCounts{}, err
 	}
-	out := ChainStepCounts{Counts: map[string]int{}}
+	out := ChainStepCounts{Counts: map[string]int{}, QuizStats: map[string]QuizResult{}}
 	if len(rows) == 0 {
 		return out, nil
 	}
 	out.ChainId = rows[0].ChainId
-	for _, r := range rows {
+	for i := range rows {
+		r := &rows[i]
 		out.Counts[r.CurrentStep]++
 		out.Total++
+		if err := r.LoadSteps(); err != nil {
+			continue
+		}
+		for stepId, ans := range r.QuizAnswers {
+			q := out.QuizStats[stepId]
+			q.Attempts++
+			if ans.Correct {
+				q.Correct++
+			}
+			out.QuizStats[stepId] = q
+		}
 	}
 	return out, nil
 }

@@ -18,6 +18,7 @@ import (
 	"html/template"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	log "github.com/gophish/gophish/logger"
@@ -44,7 +45,26 @@ type chainRenderContext struct {
 	FirstName  string
 	LastName   string
 	ChainId    string
-	TerminalId string // last step the victim reached — used by training pages
+	TerminalId string          // last step the victim reached — used by training pages
+	Quiz       *chainQuizView  // optional quiz block for the current training page
+	QuizResult *chainQuizResVM // populated after the quiz is submitted (GET post-redirect)
+}
+
+// chainQuizView exposes the quiz safely to templates. Correct is NOT
+// included — training pages reveal the answer only after submission so
+// a victim can't see it in the page source.
+type chainQuizView struct {
+	Question string
+	Choices  []string
+	StepId   string
+}
+
+// chainQuizResVM is the post-submit feedback: whether the answer was
+// right plus the reveal text for the correct choice.
+type chainQuizResVM struct {
+	Correct    bool
+	CorrectIdx int
+	Correctly  string // display text of the correct answer
 }
 
 // ChainLoginHandler serves GET and POST at /chain/{rid}/login. On GET it
@@ -168,6 +188,43 @@ func (ps *PhishingServer) ChainTrainingHandler(w http.ResponseWriter, r *http.Re
 	renderChainTemplate(w, tmpl, result, chain, state)
 }
 
+// ChainQuizSubmitHandler handles POST /chain/{rid}/training/quiz: the
+// victim submits one multiple-choice answer. The answer is recorded on
+// the ChainState and the handler re-renders the training page with the
+// correctness feedback. A step without a declared quiz, or a choice out
+// of range, returns 400 so a crafted POST can't push garbage into the
+// analytics table.
+func (ps *PhishingServer) ChainQuizSubmitHandler(w http.ResponseWriter, r *http.Request) {
+	rid := mux.Vars(r)["rid"]
+	result, campaign, chain, ok := resolveChainContext(w, r, rid)
+	if !ok {
+		return
+	}
+	state, err := models.GetOrCreateChainState(campaign.Id, result.Id, chain)
+	if err != nil {
+		log.Error(err)
+		http.Error(w, "chain init failed", http.StatusInternalServerError)
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	choice, cerr := strconv.Atoi(r.Form.Get("choice"))
+	if cerr != nil {
+		http.Error(w, "bad choice", http.StatusBadRequest)
+		return
+	}
+	if err := state.RecordQuizAnswer(chain, state.CurrentStep, choice); err != nil {
+		log.Error(err)
+		http.Error(w, "quiz rejected", http.StatusBadRequest)
+		return
+	}
+	// Re-render the same training page with the feedback in-place.
+	tmpl := pickTrainingTemplate(chain, state.CurrentStep)
+	renderChainTemplate(w, tmpl, result, chain, state)
+}
+
 // pickTrainingTemplate chooses a training-template filename for the step
 // the victim stopped at. It prefers the chain's declared mapping; if no
 // mapping is present, it falls back to the generic training page.
@@ -252,6 +309,24 @@ func renderChainTemplate(w http.ResponseWriter, name string, result models.Resul
 		LastName:   result.LastName,
 		ChainId:    chain.Id,
 		TerminalId: state.CurrentStep,
+	}
+	// If the step the victim stopped at declares a quiz, expose it to
+	// the training template. The correct answer is omitted from the
+	// quiz view — only RecordQuizAnswer inspects it — so page source
+	// never reveals it.
+	if step := chain.StepById(state.CurrentStep); step != nil && step.Quiz != nil {
+		ctx.Quiz = &chainQuizView{
+			Question: step.Quiz.Question,
+			Choices:  step.Quiz.Choices,
+			StepId:   step.Id,
+		}
+		if ans, ok := state.QuizAnswers[state.CurrentStep]; ok && step.Quiz.Correct < len(step.Quiz.Choices) {
+			ctx.QuizResult = &chainQuizResVM{
+				Correct:    ans.Correct,
+				CorrectIdx: step.Quiz.Correct,
+				Correctly:  step.Quiz.Choices[step.Quiz.Correct],
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmpl.Execute(w, ctx); err != nil {

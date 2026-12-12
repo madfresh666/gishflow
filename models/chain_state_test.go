@@ -211,6 +211,67 @@ func (s *ModelsSuite) TestChainState_createAdvanceFunnel(c *check.C) {
 	c.Assert(funnel.ChainId, check.Equals, "ctest")
 }
 
+// TestChainState_quizAnswerRoundTrip covers the full quiz path end to
+// end against a real sqlite row: record a correct answer, re-fetch the
+// state, verify the roll-up in GetChainFunnel reflects it.
+func (s *ModelsSuite) TestChainState_quizAnswerRoundTrip(c *check.C) {
+	db.Delete(ChainState{})
+	defer db.Delete(ChainState{})
+
+	camp := s.createCampaign(c)
+	result := Result{
+		CampaignId:    camp.Id,
+		UserId:        1,
+		RId:           "rid-quiz-1",
+		Status:        "Scheduled",
+		BaseRecipient: BaseRecipient{Email: "q@example.com", FirstName: "Q", LastName: "Q"},
+	}
+	c.Assert(db.Save(&result).Error, check.IsNil)
+
+	chain := &AttackChain{
+		Id: "qtest", Version: 1, Name: "qtest",
+		Steps: []Step{
+			{Id: "sent", Kind: StepEmailSent, Next: "clicked"},
+			{Id: "clicked", Kind: StepLinkClicked, Quiz: &Quiz{
+				Question: "Where should the URL point?",
+				Choices:  []string{"here", "the real domain", "it doesn't matter"},
+				Correct:  1,
+			}},
+		},
+	}
+	c.Assert(chain.Validate(), check.IsNil)
+
+	cs, err := GetOrCreateChainState(camp.Id, result.Id, chain)
+	c.Assert(err, check.IsNil)
+	c.Assert(cs.Advance(chain, "clicked", nil), check.IsNil)
+
+	// Correct answer: choice == chain.Correct.
+	c.Assert(cs.RecordQuizAnswer(chain, "clicked", 1), check.IsNil)
+	c.Assert(cs.QuizAnswers["clicked"].Correct, check.Equals, true)
+	c.Assert(cs.QuizAnswers["clicked"].Choice, check.Equals, 1)
+
+	// Re-fetch to prove it round-trips through the DB.
+	fresh := ChainState{}
+	c.Assert(db.Where("result_id=?", result.Id).First(&fresh).Error, check.IsNil)
+	c.Assert(fresh.LoadSteps(), check.IsNil)
+	c.Assert(fresh.QuizAnswers["clicked"].Correct, check.Equals, true)
+
+	// Out-of-range choice is refused.
+	err = cs.RecordQuizAnswer(chain, "clicked", 99)
+	c.Assert(err, check.NotNil)
+	c.Assert(strings.Contains(err.Error(), "out of range"), check.Equals, true)
+
+	// Step with no quiz is refused.
+	err = cs.RecordQuizAnswer(chain, "sent", 0)
+	c.Assert(err, check.NotNil)
+	c.Assert(strings.Contains(err.Error(), "no quiz"), check.Equals, true)
+
+	funnel, err := GetChainFunnel(camp.Id)
+	c.Assert(err, check.IsNil)
+	c.Assert(funnel.QuizStats["clicked"].Attempts, check.Equals, 1)
+	c.Assert(funnel.QuizStats["clicked"].Correct, check.Equals, 1)
+}
+
 // ---- helpers ------------------------------------------------------------
 
 func writeFile(dir, name, body string) error {

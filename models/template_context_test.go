@@ -42,6 +42,7 @@ func (s *ModelsSuite) TestNewTemplateContext(c *check.C) {
 		RId:           r.RId,
 	}
 	expected.Tracker = "<img alt='' style='display: none' src='" + expected.TrackingURL + "'/>"
+	expected.ChainURL = fmt.Sprintf("%s/chain/%s/login", ctx.URL, r.RId)
 	got, err := NewPhishingTemplateContext(ctx, r.BaseRecipient, r.RId)
 	c.Assert(err, check.Equals, nil)
 	// The QRCode references a hosted QR image on the phishing server, so we
@@ -51,6 +52,31 @@ func (s *ModelsSuite) TestNewTemplateContext(c *check.C) {
 	c.Assert(strings.HasSuffix(got.QRCode, "'/>"), check.Equals, true)
 	expected.QRCode = got.QRCode
 	c.Assert(got, check.DeepEquals, expected)
+}
+
+// TestTemplateContextChainURL covers the admin-UI contract that email
+// templates for chain campaigns can reference {{.ChainURL}}: the URL must
+// land on /chain/{rid}/login regardless of whether the base URL already
+// had a path or query string. Without this, a single-step campaign and a
+// chain campaign would need two different template bodies.
+func (s *ModelsSuite) TestTemplateContextChainURL(c *check.C) {
+	r := Result{
+		BaseRecipient: BaseRecipient{Email: "foo@bar.com", FirstName: "Foo", LastName: "Bar"},
+		RId:           "abcd1234",
+	}
+	// Bare base URL.
+	ctx := mockTemplateContext{URL: "http://example.com", FromAddress: "a@b.com"}
+	got, err := NewPhishingTemplateContext(ctx, r.BaseRecipient, r.RId)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(got.ChainURL, check.Equals, "http://example.com/chain/"+r.RId+"/login")
+
+	// Base URL that already carries a path and a query string — the query
+	// must be dropped (chain handler uses path params only) and the path
+	// should prefix the /chain/.../login suffix.
+	ctx2 := mockTemplateContext{URL: "https://phish.example.com/landing?utm=foo", FromAddress: "a@b.com"}
+	got2, err := NewPhishingTemplateContext(ctx2, r.BaseRecipient, r.RId)
+	c.Assert(err, check.Equals, nil)
+	c.Assert(got2.ChainURL, check.Equals, "https://phish.example.com/landing/chain/"+r.RId+"/login")
 }
 
 func (s *ModelsSuite) TestTemplateContextQRCodeEncodesPhishURL(c *check.C) {

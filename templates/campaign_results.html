@@ -72,6 +72,18 @@
             </div>
         </div>
 
+        <!-- Chain funnel (thesis extension) -->
+        <div class="panel gf-card" id="chainFunnelPanel" style="display:none;">
+            <div class="panel-heading">Chain funnel<span class="gf-sub">per-step occupancy for this multi-step campaign</span></div>
+            <div class="panel-body">
+                <div id="chain_mitre_badges" style="margin-bottom:10px;"></div>
+                <div id="chain_funnel"></div>
+                <p class="gf-sub" style="margin-top:12px;font-size:12px;">
+                    Steps are shown in the order they are declared in the chain file. A victim counts toward the step they <em>stopped</em> at.
+                </p>
+            </div>
+        </div>
+
         <!-- Engagement timing -->
         <div class="panel gf-card" id="timingPanel" style="display:none;">
             <div class="panel-heading">Engagement timing<span class="gf-sub">how fast recipients reacted</span></div>
@@ -138,4 +150,62 @@
 </div>
 {{end}} {{define "scripts"}}
 <script src="/js/dist/app/campaign_results.min.js?v=qr1"></script>
+<script>
+// Chain funnel — thesis extension. Rendered independently of the main
+// campaign_results.js so we don't have to rebuild the gulp bundle for
+// this one UI panel. See doc/thesis/multistep-chain-design.md section 6.
+(function () {
+    function render(data) {
+        var panel = document.getElementById('chainFunnelPanel');
+        var out = document.getElementById('chain_funnel');
+        var badges = document.getElementById('chain_mitre_badges');
+        if (!panel || !out) return;
+        if (!data || !data.total || data.total === 0) {
+            // Legacy single-step campaign — hide the panel entirely.
+            return;
+        }
+        panel.style.display = '';
+        // MITRE ATT&CK technique pills — link to the public page so a
+        // reviewer can click through without memorising ids.
+        if (badges) {
+            var techs = data.mitre_techniques || [];
+            if (techs.length) {
+                badges.innerHTML = techs.map(function (t) {
+                    var slug = t.replace('.', '/');
+                    return '<a target="_blank" rel="noopener" href="https://attack.mitre.org/techniques/' + slug + '/" ' +
+                           'style="display:inline-block;margin-right:6px;margin-bottom:4px;padding:3px 8px;' +
+                           'background:#eef2ff;color:#1f6feb;border-radius:12px;font-size:11px;' +
+                           'text-decoration:none;font-family:monospace;">' + t + '</a>';
+                }).join('');
+            } else {
+                badges.innerHTML = '';
+            }
+        }
+        var order = (data.steps_order && data.steps_order.length) ? data.steps_order : Object.keys(data.counts || {});
+        var total = data.total;
+        var rows = order.map(function (step) {
+            var n = (data.counts && data.counts[step]) || 0;
+            var pct = total > 0 ? (100 * n / total) : 0;
+            return '<tr>' +
+                '<td style="padding:6px 10px;white-space:nowrap;">' + step + '</td>' +
+                '<td style="width:100%;padding:6px 10px;">' +
+                '  <div style="background:#eef;border-radius:4px;overflow:hidden;height:18px;">' +
+                '    <div style="background:#1f6feb;height:100%;width:' + pct.toFixed(1) + '%;"></div>' +
+                '  </div>' +
+                '</td>' +
+                '<td style="padding:6px 10px;text-align:right;white-space:nowrap;">' + n + ' (' + pct.toFixed(1) + '%)</td>' +
+                '</tr>';
+        }).join('');
+        out.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:13px;">' + rows + '</table>';
+    }
+    // Campaign id is in the URL (/campaigns/{id}). Use query() rather
+    // than fetch() so the Bearer token from gophish.js is sent — the
+    // /api/ middleware would otherwise reject with 401.
+    var m = window.location.pathname.match(/\/campaigns\/(\d+)/);
+    if (!m) return;
+    query("/campaigns/" + m[1] + "/chain_funnel", "GET", {}, true)
+        .success(render)
+        .error(function () { /* legacy campaign, do nothing */ });
+})();
+</script>
 {{end}}

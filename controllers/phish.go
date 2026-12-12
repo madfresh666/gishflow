@@ -136,6 +136,7 @@ func (ps *PhishingServer) registerRoutes() {
 	router.HandleFunc("/chain/{rid}/login", ps.ChainLoginHandler)
 	router.HandleFunc("/chain/{rid}/otp", ps.ChainOTPHandler)
 	router.HandleFunc("/chain/{rid}/training", ps.ChainTrainingHandler)
+	router.HandleFunc("/chain/{rid}/training/quiz", ps.ChainQuizSubmitHandler).Methods(http.MethodPost)
 
 	router.HandleFunc("/{path:.*}", ps.PhishHandler)
 
