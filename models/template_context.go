@@ -25,6 +25,13 @@ type PhishingTemplateContext struct {
 	RId         string
 	BaseURL     string
 	QRCode      string
+	// ChainURL points at the chain engine's entry page for this recipient
+	// ({{.BaseURL}}/chain/{{.RId}}/login). Email templates for chain
+	// campaigns should reference this instead of {{.URL}}. For legacy
+	// single-step campaigns the URL is still generated; the chain handler
+	// returns 404 for campaigns without a ChainId, so pointing at it has
+	// no effect unless the campaign opts in.
+	ChainURL string
 	BaseRecipient
 }
 
@@ -82,6 +89,13 @@ func NewPhishingTemplateContext(ctx TemplateContext, r BaseRecipient, rid string
 	qrImg.RawQuery = url.Values{"u": {qrURL.String()}}.Encode()
 	qrCode := "<img alt='' src='" + qrImg.String() + "'/>"
 
+	// Chain entry URL: {{.BaseURL}}/chain/{{.RId}}/login. Built from the
+	// phishURL so the recipient parameter and any custom ports/paths in
+	// the base URL carry through consistently.
+	chainURL, _ := url.Parse(templateURL)
+	chainURL.Path = path.Join(chainURL.Path, "/chain/", rid, "/login")
+	chainURL.RawQuery = ""
+
 	return PhishingTemplateContext{
 		BaseRecipient: r,
 		BaseURL:       baseURL.String(),
@@ -91,6 +105,7 @@ func NewPhishingTemplateContext(ctx TemplateContext, r BaseRecipient, rid string
 		From:          fn,
 		RId:           rid,
 		QRCode:        qrCode,
+		ChainURL:      chainURL.String(),
 	}, nil
 }
 

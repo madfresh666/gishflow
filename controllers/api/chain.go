@@ -11,12 +11,43 @@ package api
 
 import (
 	"net/http"
+	"sort"
 	"strconv"
 
 	ctx "github.com/gophish/gophish/context"
 	"github.com/gophish/gophish/models"
 	"github.com/gorilla/mux"
 )
+
+// chainsListEntry is one row of the chains index exposed to the admin
+// UI. Name falls back to Id when the chain file omits it so the UI
+// never shows blank options.
+type chainsListEntry struct {
+	Id      string `json:"id"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+}
+
+// ChainsList handles GET /api/chains and returns every chain loaded by
+// the registry at startup. Order is alphabetical by id so the admin UI
+// renders a stable list without client-side sorting.
+func (as *Server) ChainsList(w http.ResponseWriter, r *http.Request) {
+	ids := models.ListChainIds()
+	sort.Strings(ids)
+	entries := make([]chainsListEntry, 0, len(ids))
+	for _, id := range ids {
+		c := models.GetChain(id)
+		if c == nil {
+			continue
+		}
+		name := c.Name
+		if name == "" {
+			name = c.Id
+		}
+		entries = append(entries, chainsListEntry{Id: c.Id, Name: name, Version: c.Version})
+	}
+	JSONResponse(w, entries, http.StatusOK)
+}
 
 // chainFunnelResponse wraps ChainStepCounts with the chain definition so
 // the UI can render step labels in the correct order without a second

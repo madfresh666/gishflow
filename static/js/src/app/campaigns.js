@@ -60,6 +60,13 @@ function launch() {
                         name: trainingData[0].text
                     }
                 }
+                // Optional multi-step attack chain (thesis extension).
+                // "" in the select means legacy single-step; we only send
+                // the field when the researcher explicitly picked a chain.
+                var chainId = $("#chain").val()
+                if (chainId) {
+                    campaign.chain_id = chainId
+                }
                 // Submit the campaign
                 api.campaigns.post(campaign)
                     .success(function (data) {
@@ -243,6 +250,22 @@ function setupOptions() {
                 data: training_s2,
             });
         });
+    // Multi-step attack chains (thesis extension). The api/ helper does
+    // not expose chains, so we call query() directly — it already sets the
+    // Bearer auth header that the /api/ middleware expects. Missing chains
+    // or a 500 both leave the "None" default in place rather than blocking
+    // the modal.
+    query("/chains", "GET", {}, true)
+        .success(function (chains) {
+            var select = document.getElementById("chain")
+            if (!select || !chains) return
+            chains.forEach(function (c) {
+                var opt = document.createElement("option")
+                opt.value = c.id
+                opt.textContent = c.name + " (v" + c.version + ")"
+                select.appendChild(opt)
+            })
+        })
     api.SMTP.get()
         .success(function (profiles) {
             if (profiles.length == 0) {
