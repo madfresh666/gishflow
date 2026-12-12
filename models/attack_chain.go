@@ -90,6 +90,19 @@ type StepPhishScale struct {
 	Alignment int `json:"alignment"` // premise alignment with the recipient's role (0-5)
 }
 
+// Quiz is an optional per-step multiple-choice quiz rendered on the
+// training page shown to victims who stopped at that step. Correct is
+// the 0-indexed position in Choices of the right answer; the validator
+// enforces it is in range so a chain cannot ship with an unanswerable
+// quiz. All text is treated as untrusted by the template engine
+// (auto-escaped) so the author of a chain file cannot smuggle markup
+// into the training page.
+type Quiz struct {
+	Question string   `json:"question"`
+	Choices  []string `json:"choices"`
+	Correct  int      `json:"correct"`
+}
+
 // Step is one node in the chain graph. Next names the successor step id,
 // or is empty if the step is terminal. Mitre lists optional ATT&CK
 // Enterprise technique ids that the step models; the validator checks
@@ -102,6 +115,7 @@ type Step struct {
 	Inputs     []Input         `json:"inputs,omitempty"`
 	PhishScale *StepPhishScale `json:"phishscale,omitempty"`
 	Mitre      []string        `json:"mitre,omitempty"`
+	Quiz       *Quiz           `json:"quiz,omitempty"`
 }
 
 // Teaching maps a step id to the id of the teachable-moment training page
@@ -178,6 +192,18 @@ func (c *AttackChain) Validate() error {
 			if !mitreTechniquePattern.MatchString(tech) {
 				return fmt.Errorf("attack_chain: step %q has invalid MITRE technique id %q (want Tnnnn or Tnnnn.nnn)",
 					s.Id, tech)
+			}
+		}
+		if s.Quiz != nil {
+			if s.Quiz.Question == "" {
+				return fmt.Errorf("attack_chain: step %q quiz has empty question", s.Id)
+			}
+			if len(s.Quiz.Choices) < 2 {
+				return fmt.Errorf("attack_chain: step %q quiz needs at least 2 choices", s.Id)
+			}
+			if s.Quiz.Correct < 0 || s.Quiz.Correct >= len(s.Quiz.Choices) {
+				return fmt.Errorf("attack_chain: step %q quiz correct index %d out of range (0..%d)",
+					s.Id, s.Quiz.Correct, len(s.Quiz.Choices)-1)
 			}
 		}
 	}

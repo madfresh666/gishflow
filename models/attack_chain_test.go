@@ -306,3 +306,59 @@ func TestMitreTechniques_emptyIsNonNil(t *testing.T) {
 		t.Fatalf("expected no techniques, got %v", got)
 	}
 }
+
+// TestValidate_acceptsWellFormedQuiz keeps the happy path green so the
+// stricter negative cases below can be attributed to the field they
+// change, not to the quiz block as a whole.
+func TestValidate_acceptsWellFormedQuiz(t *testing.T) {
+	c := minimalValidChain()
+	c.Steps[1].Quiz = &Quiz{
+		Question: "Pick the right one",
+		Choices:  []string{"a", "b"},
+		Correct:  1,
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+}
+
+// TestValidate_rejectsQuizCorrectOutOfRange protects the training page
+// from a chain file that declares an unanswerable quiz — RecordQuizAnswer
+// would otherwise index past the Choices slice.
+func TestValidate_rejectsQuizCorrectOutOfRange(t *testing.T) {
+	cases := []int{-1, 2, 99}
+	for _, bad := range cases {
+		c := minimalValidChain()
+		c.Steps[1].Quiz = &Quiz{
+			Question: "q",
+			Choices:  []string{"a", "b"},
+			Correct:  bad,
+		}
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "out of range") {
+			t.Fatalf("correct=%d should be rejected, got %v", bad, err)
+		}
+	}
+}
+
+// TestValidate_rejectsQuizTooFewChoices keeps the UI's radio group
+// meaningful — a single-choice quiz is just a reveal, not a check.
+func TestValidate_rejectsQuizTooFewChoices(t *testing.T) {
+	c := minimalValidChain()
+	c.Steps[1].Quiz = &Quiz{Question: "q", Choices: []string{"only"}, Correct: 0}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "at least 2") {
+		t.Fatalf("one-choice quiz should be rejected, got %v", err)
+	}
+}
+
+// TestValidate_rejectsQuizEmptyQuestion protects the training page
+// from a chain that would render an empty label.
+func TestValidate_rejectsQuizEmptyQuestion(t *testing.T) {
+	c := minimalValidChain()
+	c.Steps[1].Quiz = &Quiz{Question: "", Choices: []string{"a", "b"}, Correct: 0}
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "empty question") {
+		t.Fatalf("empty question should be rejected, got %v", err)
+	}
+}
