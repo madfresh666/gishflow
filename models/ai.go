@@ -156,6 +156,99 @@ func GenerateQuiz(topic, content, language, difficulty, model string, n int) ([]
 	return questions, perr
 }
 
+// ChainGenerationIssue is one attempt in the validation loop — what the
+// model returned and why it was rejected (empty Error means the chain
+// validated).
+type ChainGenerationIssue struct {
+	Attempt int    `json:"attempt"`
+	Error   string `json:"error,omitempty"`
+}
+
+// buildChainPrompt builds the prompt pair for the chain generator. The
+// closed-vocabulary constraints are inlined so the model cannot wander
+// into step kinds the Go parser would then reject.
+func buildChainPrompt(scenario, targetContext, language string) (string, string) {
+	system := "You are assisting an authorized security-awareness team that runs consented " +
+		"phishing simulations. Generate an attack-chain JSON document that drives a multi-step " +
+		"simulation for the given scenario. The chain is parsed by a strict Go validator that " +
+		"enforces the following rules — your output must obey them all:\n" +
+		"- Top-level: { id, version:1, name, description, steps:[...], teaching:{per_step:{...}} }.\n" +
+		"- Each step has: id (unique), kind, optional next (another step id or empty for terminal), " +
+		"optional inputs, optional phishscale, optional mitre (ATT&CK Enterprise ids).\n" +
+		"- kind MUST be one of: email_sent, email_opened, link_clicked, form_shown, form_submitted, " +
+		"otp_shown, otp_submitted, approval_shown, approval_clicked, report_received.\n" +
+		"- inputs[].type MUST be one of: email, password, otp, text. For password and otp the " +
+		"input MUST set hash_on_capture: true (plaintext capture is refused).\n" +
+		"- Exactly one entry step (no step references it as next). No cycles.\n" +
+		"- teaching.per_step maps a step id to a training-page basename " +
+		"(train_clicked_only, train_gave_password, train_gave_otp, train_generic).\n" +
+		"- mitre entries MUST match /T[0-9]{4}(\\.[0-9]{3})?/.\n" +
+		"Write every step id and description in " + language + ". " +
+		"Output ONLY a raw JSON object — no markdown code fences, no prose before or after."
+	user := fmt.Sprintf("Scenario: %s\nTarget context: %s", strings.TrimSpace(scenario), strings.TrimSpace(targetContext))
+	return system, user
+}
+
+// GenerateChain asks the configured AI provider for an AttackChain and
+// runs the Go validator in a loop. If validation fails, the error is
+// fed back to the model as a correction prompt; up to maxAttempts total
+// calls are made. The returned issues slice is the audit trail — one
+// entry per attempt — so the researcher can see which attempt
+// succeeded and why earlier attempts failed. The thesis's reproducibility
+// story depends on this trail.
+func GenerateChain(scenario, targetContext, language, model string, maxAttempts int) (*AttackChain, []ChainGenerationIssue, error) {
+	if !AIConfigured() {
+		return nil, nil, ErrAINotConfigured
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 3
+	}
+	if maxAttempts > 5 {
+		maxAttempts = 5
+	}
+	if strings.TrimSpace(language) == "" {
+		language = "English"
+	}
+	if strings.TrimSpace(model) == "" {
+		model = conf.AIConf.Model
+	}
+	issues := make([]ChainGenerationIssue, 0, maxAttempts)
+	system, user := buildChainPrompt(scenario, targetContext, language)
+	var lastRaw string
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		var content string
+		var err error
+		if strings.EqualFold(conf.AIConf.Provider, "anthropic") {
+			content, err = aiCallAnthropic(system, user, model)
+		} else {
+			content, err = aiCallOpenAI(system, user, model)
+		}
+		if err != nil {
+			issues = append(issues, ChainGenerationIssue{Attempt: attempt, Error: err.Error()})
+			return nil, issues, err
+		}
+		lastRaw = content
+		js := extractJSON(content)
+		chain, perr := ParseChainJSON([]byte(js))
+		if perr == nil {
+			issues = append(issues, ChainGenerationIssue{Attempt: attempt})
+			return chain, issues, nil
+		}
+		issues = append(issues, ChainGenerationIssue{Attempt: attempt, Error: perr.Error()})
+		lastErr = perr
+		// Feed the validator error back into the next attempt. Keep
+		// the original scenario so the model doesn't drift on retry.
+		user = fmt.Sprintf(
+			"Scenario: %s\nTarget context: %s\n\nYour previous attempt was rejected: %s\n"+
+				"Here is what you produced:\n%s\n\nReturn a corrected JSON object that satisfies the validator.",
+			strings.TrimSpace(scenario), strings.TrimSpace(targetContext), perr.Error(), content,
+		)
+	}
+	log.Errorf("AI chain generation failed after %d attempts. Last response: %s", maxAttempts, lastRaw)
+	return nil, issues, fmt.Errorf("AI chain generation failed after %d attempts: %w", maxAttempts, lastErr)
+}
+
 // parseQuizQuestions extracts quiz questions from the model's text response,
 // tolerating markdown fences and either a bare array or a {"questions":[...]}
 // object. Malformed questions (blank text or fewer than two choices) are

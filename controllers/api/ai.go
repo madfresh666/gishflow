@@ -43,6 +43,52 @@ func (as *Server) AIPretext(w http.ResponseWriter, r *http.Request) {
 	JSONResponse(w, variants, http.StatusOK)
 }
 
+// aiChainRequest is the body posted to /api/ai/chain.
+type aiChainRequest struct {
+	Scenario    string `json:"scenario"`
+	Context     string `json:"context"`
+	Language    string `json:"language"`
+	Model       string `json:"model"`
+	MaxAttempts int    `json:"max_attempts"`
+}
+
+// aiChainResponse wraps the generated chain with the validator audit
+// trail — one entry per attempt the loop made. The researcher sees
+// which attempt converged; a failing run returns the trail too so the
+// failure mode is auditable.
+type aiChainResponse struct {
+	Chain  *models.AttackChain           `json:"chain,omitempty"`
+	Issues []models.ChainGenerationIssue `json:"issues"`
+}
+
+// AIChain generates an attack-chain JSON document via the configured AI
+// provider, running the Go validator in a loop with corrections fed
+// back to the model until the chain parses or max_attempts is hit.
+func (as *Server) AIChain(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusMethodNotAllowed)
+		return
+	}
+	if !models.AIConfigured() {
+		JSONResponse(w, models.Response{Success: false, Message: models.ErrAINotConfigured.Error()}, http.StatusServiceUnavailable)
+		return
+	}
+	var req aiChainRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		JSONResponse(w, models.Response{Success: false, Message: "Invalid request"}, http.StatusBadRequest)
+		return
+	}
+	chain, issues, err := models.GenerateChain(req.Scenario, req.Context, req.Language, req.Model, req.MaxAttempts)
+	if err != nil {
+		// 422 so the admin UI can still render the audit trail in the
+		// failure case — this is not an upstream error, it is the
+		// validator refusing the model's output.
+		JSONResponse(w, aiChainResponse{Issues: issues}, http.StatusUnprocessableEntity)
+		return
+	}
+	JSONResponse(w, aiChainResponse{Chain: chain, Issues: issues}, http.StatusOK)
+}
+
 // aiQuizRequest is the body posted to /api/ai/quiz.
 type aiQuizRequest struct {
 	Topic      string `json:"topic"`
