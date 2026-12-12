@@ -9,18 +9,20 @@ import (
 // RiskScore represents a single recipient's aggregated susceptibility risk
 // across every campaign they have participated in.
 type RiskScore struct {
-	Email     string `json:"email"`
-	FirstName string `json:"first_name"`
-	LastName  string `json:"last_name"`
-	Position  string `json:"position"`
-	Score     int    `json:"score"`
-	Level     string `json:"level"`
-	Campaigns int    `json:"campaigns"`
-	Submitted int    `json:"submitted"`
-	Clicked   int    `json:"clicked"`
-	Opened    int    `json:"opened"`
-	Reported  int    `json:"reported"`
-	Trained   int    `json:"trained"`
+	Email          string `json:"email"`
+	FirstName      string `json:"first_name"`
+	LastName       string `json:"last_name"`
+	Position       string `json:"position"`
+	Score          int    `json:"score"`
+	Level          string `json:"level"`
+	Campaigns      int    `json:"campaigns"`
+	Submitted      int    `json:"submitted"`
+	Clicked        int    `json:"clicked"`
+	Opened         int    `json:"opened"`
+	Reported       int    `json:"reported"`
+	Trained        int    `json:"trained"`
+	ReportCredits  int    `json:"report_credits"`  // from the report-phish ledger (C9)
+	CreditReducedBy int   `json:"credit_reduced_by"` // points subtracted from the score by credits
 }
 
 // GroupRisk represents the rolled-up risk for a group ("department").
@@ -247,6 +249,11 @@ func GetUserRiskScores(uid int64) ([]RiskScore, error) {
 		a.n++
 		a.rs.Campaigns = a.n
 	}
+	// Report-phish credits (C9) further reduce the computed score —
+	// a user who regularly forwards real suspicious mail earns a
+	// bounded reduction regardless of simulated-campaign history.
+	credits, _ := GetReportCreditCountsByEmail(uid)
+
 	scores := make([]RiskScore, 0, len(byEmail))
 	for _, a := range byEmail {
 		avg := 0.0
@@ -254,12 +261,16 @@ func GetUserRiskScores(uid int64) ([]RiskScore, error) {
 			avg = a.sum / float64(a.n)
 		}
 		score := int(math.Round(avg / float64(riskMaxPerCampaign) * 100))
+		reduction := reportCreditReductionFor(a.rs.Email, credits)
+		score -= reduction
 		if score > 100 {
 			score = 100
 		}
 		if score < 0 {
 			score = 0
 		}
+		a.rs.ReportCredits = credits[a.rs.Email]
+		a.rs.CreditReducedBy = reduction
 		a.rs.Score = score
 		a.rs.Level = riskLevel(score)
 		scores = append(scores, a.rs)

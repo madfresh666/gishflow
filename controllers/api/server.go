@@ -85,6 +85,8 @@ func (as *Server) registerRoutes() {
 	router.HandleFunc("/risk/trend", as.RiskTrend)
 	router.HandleFunc("/line_contacts", as.LineContacts)
 	router.HandleFunc("/line_contacts/{id:[0-9]+}", as.LineContact)
+	router.HandleFunc("/report_phish", as.ReportCredits)
+	router.HandleFunc("/report_credits", as.ReportCredits)
 	router.HandleFunc("/phishscale", as.PhishScale)
 	router.HandleFunc("/ai/pretext", as.AIPretext)
 	router.HandleFunc("/ai/quiz", as.AIQuiz)
