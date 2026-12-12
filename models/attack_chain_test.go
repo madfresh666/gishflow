@@ -237,3 +237,72 @@ func TestParseChainJSON_credentialOTPExampleValidates(t *testing.T) {
 		t.Fatalf("otp step must declare hash_on_capture=true, got %+v", otp)
 	}
 }
+
+// TestValidate_acceptsMitreTechniqueIds exercises both the parent and
+// sub-technique shapes. Chain files in the wild use either, so the
+// parser must take both.
+func TestValidate_acceptsMitreTechniqueIds(t *testing.T) {
+	c := minimalValidChain()
+	c.Steps[0].Mitre = []string{"T1566", "T1566.002"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("expected nil error for valid technique ids, got %v", err)
+	}
+}
+
+// TestValidate_rejectsMalformedMitreId protects downstream dashboards
+// from garbage ids that would never resolve against the ATT&CK matrix.
+// Rejecting at parse is the only gate — the runtime treats Mitre as
+// opaque strings.
+func TestValidate_rejectsMalformedMitreId(t *testing.T) {
+	cases := []string{
+		"t1566",      // lowercase
+		"T156",       // too few digits
+		"T15666",     // too many digits
+		"T1566.1",    // sub-technique needs 3 digits
+		"T1566.0022", // sub-technique too long
+		"TA0001",     // tactic id, not technique
+		"",           // empty
+	}
+	for _, bad := range cases {
+		c := minimalValidChain()
+		c.Steps[0].Mitre = []string{bad}
+		err := c.Validate()
+		if err == nil || !strings.Contains(err.Error(), "invalid MITRE technique id") {
+			t.Fatalf("expected rejection for %q, got %v", bad, err)
+		}
+	}
+}
+
+// TestMitreTechniques_dedupesAndSorts confirms the aggregation that
+// feeds /api/chains and the per-campaign technique badge: duplicates
+// across steps collapse to one entry, and the output is deterministic
+// so the JSON view diffs cleanly in CI.
+func TestMitreTechniques_dedupesAndSorts(t *testing.T) {
+	c := minimalValidChain()
+	c.Steps[0].Mitre = []string{"T1566.002", "T1111"}
+	c.Steps[1].Mitre = []string{"T1566.002", "T1056.003"}
+	got := c.MitreTechniques()
+	want := []string{"T1056.003", "T1111", "T1566.002"}
+	if len(got) != len(want) {
+		t.Fatalf("len mismatch: got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("at %d: got %q want %q (%v vs %v)", i, got[i], want[i], got, want)
+		}
+	}
+}
+
+// TestMitreTechniques_emptyIsNonNil keeps JSON output consistent —
+// Go's encoding/json would emit null for a nil slice, but dashboards
+// expect [] so an iterator does not fault.
+func TestMitreTechniques_emptyIsNonNil(t *testing.T) {
+	c := minimalValidChain()
+	got := c.MitreTechniques()
+	if got == nil {
+		t.Fatalf("empty chain must return [], got nil")
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected no techniques, got %v", got)
+	}
+}

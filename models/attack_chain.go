@@ -14,7 +14,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"sort"
 )
+
+// mitreTechniquePattern matches a MITRE ATT&CK Enterprise technique id in
+// its public form — e.g. "T1566" for the parent "Phishing" technique or
+// "T1566.001" for the "Spearphishing Attachment" sub-technique. We take
+// the public id as the source of truth rather than framework-internal
+// numeric ids so chain files stay readable and stable across ATT&CK
+// releases. Matrix prefixes (ICS, Mobile) are not supported in v1.
+var mitreTechniquePattern = regexp.MustCompile(`^T\d{4}(\.\d{3})?$`)
 
 // StepKind is the closed vocabulary of events a chain step can represent.
 // Keeping the set closed lets the validator enforce invariants per kind
@@ -81,13 +91,17 @@ type StepPhishScale struct {
 }
 
 // Step is one node in the chain graph. Next names the successor step id,
-// or is empty if the step is terminal.
+// or is empty if the step is terminal. Mitre lists optional ATT&CK
+// Enterprise technique ids that the step models; the validator checks
+// each entry matches `T\d{4}(\.\d{3})?` so typos fail loudly before a
+// dashboard sees them.
 type Step struct {
 	Id         string          `json:"id"`
 	Kind       StepKind        `json:"kind"`
 	Next       string          `json:"next,omitempty"`
 	Inputs     []Input         `json:"inputs,omitempty"`
 	PhishScale *StepPhishScale `json:"phishscale,omitempty"`
+	Mitre      []string        `json:"mitre,omitempty"`
 }
 
 // Teaching maps a step id to the id of the teachable-moment training page
@@ -158,6 +172,12 @@ func (c *AttackChain) Validate() error {
 			if (in.Type == InputPassword || in.Type == InputOTP) && !in.HashOnCapture {
 				return fmt.Errorf("attack_chain: step %q input %q (type %s) must set hash_on_capture=true",
 					s.Id, in.Name, in.Type)
+			}
+		}
+		for _, tech := range s.Mitre {
+			if !mitreTechniquePattern.MatchString(tech) {
+				return fmt.Errorf("attack_chain: step %q has invalid MITRE technique id %q (want Tnnnn or Tnnnn.nnn)",
+					s.Id, tech)
 			}
 		}
 	}
@@ -247,4 +267,24 @@ func (c *AttackChain) StepById(id string) *Step {
 		}
 	}
 	return nil
+}
+
+// MitreTechniques returns the de-duplicated, sorted set of ATT&CK
+// technique ids declared anywhere in the chain. Dashboards group
+// campaigns by technique so a chain file that forgets a tag disappears
+// from those views — the empty slice is returned, never nil, so
+// json.Marshal emits `[]` rather than `null`.
+func (c *AttackChain) MitreTechniques() []string {
+	seen := map[string]struct{}{}
+	for _, s := range c.Steps {
+		for _, t := range s.Mitre {
+			seen[t] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for t := range seen {
+		out = append(out, t)
+	}
+	sort.Strings(out)
+	return out
 }

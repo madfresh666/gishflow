@@ -76,6 +76,7 @@
         <div class="panel gf-card" id="chainFunnelPanel" style="display:none;">
             <div class="panel-heading">Chain funnel<span class="gf-sub">per-step occupancy for this multi-step campaign</span></div>
             <div class="panel-body">
+                <div id="chain_mitre_badges" style="margin-bottom:10px;"></div>
                 <div id="chain_funnel"></div>
                 <p class="gf-sub" style="margin-top:12px;font-size:12px;">
                     Steps are shown in the order they are declared in the chain file. A victim counts toward the step they <em>stopped</em> at.
@@ -157,12 +158,29 @@
     function render(data) {
         var panel = document.getElementById('chainFunnelPanel');
         var out = document.getElementById('chain_funnel');
+        var badges = document.getElementById('chain_mitre_badges');
         if (!panel || !out) return;
         if (!data || !data.total || data.total === 0) {
             // Legacy single-step campaign — hide the panel entirely.
             return;
         }
         panel.style.display = '';
+        // MITRE ATT&CK technique pills — link to the public page so a
+        // reviewer can click through without memorising ids.
+        if (badges) {
+            var techs = data.mitre_techniques || [];
+            if (techs.length) {
+                badges.innerHTML = techs.map(function (t) {
+                    var slug = t.replace('.', '/');
+                    return '<a target="_blank" rel="noopener" href="https://attack.mitre.org/techniques/' + slug + '/" ' +
+                           'style="display:inline-block;margin-right:6px;margin-bottom:4px;padding:3px 8px;' +
+                           'background:#eef2ff;color:#1f6feb;border-radius:12px;font-size:11px;' +
+                           'text-decoration:none;font-family:monospace;">' + t + '</a>';
+                }).join('');
+            } else {
+                badges.innerHTML = '';
+            }
+        }
         var order = (data.steps_order && data.steps_order.length) ? data.steps_order : Object.keys(data.counts || {});
         var total = data.total;
         var rows = order.map(function (step) {
