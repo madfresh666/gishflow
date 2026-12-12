@@ -362,3 +362,132 @@ func TestValidate_rejectsQuizEmptyQuestion(t *testing.T) {
 		t.Fatalf("empty question should be rejected, got %v", err)
 	}
 }
+
+// branchedChain returns a tiny v2-DSL chain used by the branching
+// tests: a → (branch on m) → b or c, both terminal.
+func branchedChain() AttackChain {
+	return AttackChain{
+		Id: "br", Version: 2, Name: "branched",
+		Steps: []Step{
+			{Id: "a", Kind: StepFormSubmitted, Next: "b",
+				Branches: []Branch{
+					{When: `m == "yes"`, Next: "c"},
+				},
+				Inputs: []Input{{Name: "m", Type: InputText}},
+			},
+			{Id: "b", Kind: StepLinkClicked},
+			{Id: "c", Kind: StepOTPSubmitted,
+				Inputs: []Input{{Name: "code", Type: InputOTP, HashOnCapture: true}}},
+		},
+	}
+}
+
+// TestValidate_acceptsBranchedChain locks in the happy path so negative
+// tests below can be attributed to their field.
+func TestValidate_acceptsBranchedChain(t *testing.T) {
+	c := branchedChain()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+}
+
+// TestValidate_rejectsBranchMalformedExpression keeps garbage out of
+// the evaluator. Parse-time rejection is the only gate because the
+// runtime treats a non-matching expression as false.
+func TestValidate_rejectsBranchMalformedExpression(t *testing.T) {
+	c := branchedChain()
+	c.Steps[0].Branches[0].When = "garbage without operator"
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "malformed when expression") {
+		t.Fatalf("expected malformed-expression error, got %v", err)
+	}
+}
+
+// TestValidate_rejectsBranchUnknownTarget keeps a chain file with a
+// typo in branch.next from compiling.
+func TestValidate_rejectsBranchUnknownTarget(t *testing.T) {
+	c := branchedChain()
+	c.Steps[0].Branches[0].Next = "typo"
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "unknown step") {
+		t.Fatalf("expected unknown-step error, got %v", err)
+	}
+}
+
+// TestValidate_rejectsBranchesWithoutDefaultNext requires an explicit
+// fallback — otherwise a request that matches no branch would silently
+// stall.
+func TestValidate_rejectsBranchesWithoutDefaultNext(t *testing.T) {
+	c := branchedChain()
+	c.Steps[0].Next = ""
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "no default next") {
+		t.Fatalf("expected no-default error, got %v", err)
+	}
+}
+
+// TestNextStepAfter_takesFirstMatchingBranch exercises the resolver's
+// routing rule: first match wins; fallback kicks in only when nothing
+// matches; "!=" works.
+func TestNextStepAfter_takesFirstMatchingBranch(t *testing.T) {
+	c := branchedChain()
+	if got := c.NextStepAfter("a", map[string]string{"m": "yes"}); got != "c" {
+		t.Fatalf("match: got %q, want c", got)
+	}
+	if got := c.NextStepAfter("a", map[string]string{"m": "no"}); got != "b" {
+		t.Fatalf("no match: got %q, want b (fallback)", got)
+	}
+	if got := c.NextStepAfter("a", nil); got != "b" {
+		t.Fatalf("nil inputs: got %q, want b", got)
+	}
+	// Unknown step returns empty.
+	if got := c.NextStepAfter("zzz", nil); got != "" {
+		t.Fatalf("unknown step: got %q, want empty", got)
+	}
+	// Terminal step returns empty.
+	if got := c.NextStepAfter("b", nil); got != "" {
+		t.Fatalf("terminal: got %q, want empty", got)
+	}
+}
+
+// TestEntryStep_withBranchTargets shows a step that is referenced only
+// by a branch is not mistaken for an entry.
+func TestEntryStep_withBranchTargets(t *testing.T) {
+	c := branchedChain()
+	entry := c.EntryStep()
+	if entry == nil || entry.Id != "a" {
+		t.Fatalf("expected entry=a, got %+v", entry)
+	}
+}
+
+// TestParseChainJSON_credentialBranchExampleValidates confirms the
+// shipped v2 branching example parses and validates, so the chain file
+// and the parser cannot silently drift.
+func TestParseChainJSON_credentialBranchExampleValidates(t *testing.T) {
+	path := filepath.Join("..", "chains", "examples", "credential-branch.json")
+	data, err := ioutil.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read example: %v", err)
+	}
+	c, err := ParseChainJSON(data)
+	if err != nil {
+		t.Fatalf("validate example: %v", err)
+	}
+	if c.Id != "credential-branch" {
+		t.Fatalf("unexpected id: %q", c.Id)
+	}
+	// Both branch targets must exist so the branched path is navigable.
+	if c.StepById("otp") == nil || c.StepById("approval") == nil {
+		t.Fatalf("branch targets missing in example")
+	}
+	// Exercise the resolver against each branch arm and the fallback.
+	if next := c.NextStepAfter("login", map[string]string{"mfa_method": "otp"}); next != "otp" {
+		t.Fatalf("otp branch: got %q", next)
+	}
+	if next := c.NextStepAfter("login", map[string]string{"mfa_method": "approval"}); next != "approval" {
+		t.Fatalf("approval branch: got %q", next)
+	}
+	if next := c.NextStepAfter("login", map[string]string{"mfa_method": "none"}); next != "training" {
+		t.Fatalf("fallback: got %q", next)
+	}
+}

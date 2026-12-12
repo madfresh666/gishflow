@@ -264,27 +264,45 @@ func (cs *ChainState) Advance(chain *AttackChain, stepId string, inputs map[stri
 	return db.Save(cs).Error
 }
 
-// stepDepths returns a map of step id -> distance from the entry step,
-// used by Advance() to tell whether a target step is ahead of or behind
-// CurrentStep. Steps that are not reachable from the entry are absent
-// from the map; the validator already guarantees that no such steps exist
-// in a well-formed chain.
+// stepDepths returns a map of step id -> shortest-path distance from the
+// entry step, used by Advance() to tell whether a target step is ahead
+// of or behind CurrentStep. Steps that are not reachable from the entry
+// are absent from the map; the validator already guarantees that no such
+// steps exist in a well-formed chain.
+//
+// v2 of the DSL can branch (Step.Branches), so a step may have multiple
+// successors. BFS computes the shortest-path depth from the entry so
+// Advance's monotonic check still enforces forward motion even when two
+// paths of unequal length share a step.
 func stepDepths(chain *AttackChain) map[string]int {
 	depths := map[string]int{}
 	entry := chain.EntryStep()
 	if entry == nil {
 		return depths
 	}
-	depth := 0
-	cur := entry.Id
-	for cur != "" {
-		depths[cur] = depth
+	queue := []string{entry.Id}
+	depths[entry.Id] = 0
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
 		s := chain.StepById(cur)
-		if s == nil || s.Next == "" {
-			return depths
+		if s == nil {
+			continue
 		}
-		cur = s.Next
-		depth++
+		successors := make([]string, 0, 1+len(s.Branches))
+		if s.Next != "" {
+			successors = append(successors, s.Next)
+		}
+		for _, b := range s.Branches {
+			successors = append(successors, b.Next)
+		}
+		for _, next := range successors {
+			if _, seen := depths[next]; seen {
+				continue
+			}
+			depths[next] = depths[cur] + 1
+			queue = append(queue, next)
+		}
 	}
 	return depths
 }
