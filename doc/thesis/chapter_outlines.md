@@ -58,6 +58,12 @@
   table mirror advances in lockstep.
 - 3.6 Ethics regime (design doc §9).
 
+> **Chapter 4 companion:** 21 research-platform enhancements built
+> on top of the base chain engine are documented separately in
+> [`enhancements.md`](enhancements.md). Lift its Section 1 (summary
+> table), Section 5.1 (benchmarks), and Section 6 (evaluation
+> protocol) into the final write-up.
+
 ## Chapter 4 — Implementation (บทที่ 4 การพัฒนาระบบ)
 
 - 4.1 Platform overview and baseline: GishFlow fork of Gophish
