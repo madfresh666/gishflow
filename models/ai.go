@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io/ioutil"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -231,22 +233,257 @@ func GenerateChain(scenario, targetContext, language, model string, maxAttempts 
 		lastRaw = content
 		js := extractJSON(content)
 		chain, perr := ParseChainJSON([]byte(js))
-		if perr == nil {
+		if perr != nil {
+			issues = append(issues, ChainGenerationIssue{Attempt: attempt, Error: perr.Error()})
+			lastErr = perr
+			// Feed the validator error back into the next attempt. Keep
+			// the original scenario so the model doesn't drift on retry.
+			user = fmt.Sprintf(
+				"Scenario: %s\nTarget context: %s\n\nYour previous attempt was rejected: %s\n"+
+					"Here is what you produced:\n%s\n\nReturn a corrected JSON object that satisfies the validator.",
+				strings.TrimSpace(scenario), strings.TrimSpace(targetContext), perr.Error(), content,
+			)
+			continue
+		}
+		// Enhancement #3 feedback loop: the chain parses, but we still
+		// want it to look like something a real adversary would do. If
+		// the realism scorer flags implausible transitions and we have
+		// attempts left, feed the scorer's judgments back to the model
+		// so it can revise. If we're on the last attempt, accept the
+		// chain anyway — the admin UI will surface the realism verdict
+		// and the operator decides whether to launch.
+		report := ScoreChainRealism(chain)
+		if report.Verdict != RealismVerdictImplausible || attempt == maxAttempts {
 			issues = append(issues, ChainGenerationIssue{Attempt: attempt})
 			return chain, issues, nil
 		}
-		issues = append(issues, ChainGenerationIssue{Attempt: attempt, Error: perr.Error()})
-		lastErr = perr
-		// Feed the validator error back into the next attempt. Keep
-		// the original scenario so the model doesn't drift on retry.
+		feedback := formatRealismFeedback(report)
+		issues = append(issues, ChainGenerationIssue{Attempt: attempt, Error: "realism rejection: " + feedback})
 		user = fmt.Sprintf(
-			"Scenario: %s\nTarget context: %s\n\nYour previous attempt was rejected: %s\n"+
-				"Here is what you produced:\n%s\n\nReturn a corrected JSON object that satisfies the validator.",
-			strings.TrimSpace(scenario), strings.TrimSpace(targetContext), perr.Error(), content,
+			"Scenario: %s\nTarget context: %s\n\nYour previous attempt parsed but failed a realism check: %s\n"+
+				"Here is what you produced:\n%s\n\nReturn a corrected JSON object that fixes those transitions. "+
+				"Prefer the canonical credential-phishing path: initial-access → user execution → credential capture → MFA / token.",
+			strings.TrimSpace(scenario), strings.TrimSpace(targetContext), feedback, content,
 		)
 	}
 	log.Errorf("AI chain generation failed after %d attempts. Last response: %s", maxAttempts, lastRaw)
 	return nil, issues, fmt.Errorf("AI chain generation failed after %d attempts: %w", maxAttempts, lastErr)
+}
+
+// formatRealismFeedback renders a RealismReport as a short string
+// the model can act on — the two worst-scored transitions plus
+// their rationale. We deliberately cap the list because longer
+// feedback would nudge the model to overfit to specific pairs
+// rather than internalize the "walk forward" rule.
+func formatRealismFeedback(r *RealismReport) string {
+	if r == nil || len(r.Transitions) == 0 {
+		return fmt.Sprintf("overall realism score %d (verdict: %s)", r.Score, r.Verdict)
+	}
+	worst := make([]TransitionJudgment, len(r.Transitions))
+	copy(worst, r.Transitions)
+	sort.Slice(worst, func(i, j int) bool { return worst[i].Weight < worst[j].Weight })
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("realism score %d (verdict: %s). Lowest-weighted transitions: ", r.Score, r.Verdict))
+	limit := 2
+	if len(worst) < limit {
+		limit = len(worst)
+	}
+	for i := 0; i < limit; i++ {
+		t := worst[i]
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		rationale := t.Rationale
+		if rationale == "" {
+			rationale = "not in the prior table — pick a transition closer to known adversary paths"
+		}
+		b.WriteString(fmt.Sprintf("%s → %s (weight %.2f, %s)", t.From, t.To, t.Weight, rationale))
+	}
+	return b.String()
+}
+
+// --------------------------------------------------------------------
+// Enhancement #4 — Self-Redteam credibility scoring for generated chains.
+//
+// Heiding et al. (IEEE Access 2024) reported that LLM-written phishing
+// emails reach a 43–81 % click-through rate — great for defenders if
+// the authoring stays inside a consented programme, dangerous if the
+// same endpoint can produce an attacker-grade payload. The validator
+// loop in GenerateChain() guarantees the OUTPUT parses against our
+// DSL; it does NOT bound how realistic that output is. Self-Redteam
+// adds a second pass that asks the model to score its own chain on a
+// 0-100 credibility scale and flag anything above the review ceiling
+// for a human sign-off before the chain is usable in a campaign.
+//
+// The pass is bounded in cost (one extra API call) and the output
+// never leaves the admin tier — only authenticated operators see it.
+// A failing redteam score does NOT retry generation; the audit trail
+// records the verdict and the admin UI decides what to do with it.
+// --------------------------------------------------------------------
+
+// Credibility verdicts returned by the Self-Redteam pass. Encoded as
+// strings so the admin UI never has to look up a magic number.
+const (
+	CredibilityVerdictWeak            = "weak"               // < redteamApproveMin   — pretext unlikely to fool anyone, not useful for training
+	CredibilityVerdictApproved        = "approved"           // in [redteamApproveMin, redteamReviewFloor) — the normal path
+	CredibilityVerdictRequiresReview  = "requires_review"    // >= redteamReviewFloor — realistic enough to need a human sign-off
+	CredibilityVerdictScorerUnhealthy = "scorer_unavailable" // AI responded but could not be parsed as a report
+)
+
+// Thresholds for the verdict band — kept at the model layer so tests
+// can tune them without touching the HTTP handler.
+const (
+	redteamApproveMin   = 40
+	redteamReviewFloor  = 85
+	redteamScoreMax     = 100
+	redteamFlagMaxCount = 8
+)
+
+// CredibilityReport is the self-redteam verdict for one generated
+// chain. Score is 0-100 (higher = more realistic phish), Flags lists
+// the specific concerning features the model found, and Rationale is
+// the free-text justification kept for the audit trail. The admin UI
+// should surface Rationale under a "why?" disclosure so operators do
+// not have to trust the number blindly.
+type CredibilityReport struct {
+	Score     int      `json:"score"`     // 0..100
+	Verdict   string   `json:"verdict"`   // one of the CredibilityVerdict* constants
+	Rationale string   `json:"rationale"` // short free-text explanation from the model
+	Flags     []string `json:"flags"`     // concerning features: urgency, lookalike_domain, consent_step, etc.
+	RedFlags  []string `json:"red_flags"` // alias kept populated so training pages can reuse the field name
+}
+
+// buildRedTeamPrompt asks the model to evaluate its own chain against
+// a fixed rubric. The rubric is inlined here (not fetched remotely)
+// so a change to the scoring criteria is visible in diff review —
+// the thesis's reproducibility story requires that the exact prompt
+// used to score each generation is recoverable from git.
+func buildRedTeamPrompt(chainJSON string) (string, string) {
+	system := "You are evaluating a simulated phishing attack chain for an authorized security-awareness " +
+		"program. Your goal is to estimate how credible the chain would appear to a typical employee, so the " +
+		"program can reject chains that are too weak to teach anything AND flag chains that are so convincing " +
+		"they need a human sign-off before deployment. Score strictly on apparent realism, NOT on how harmful " +
+		"the chain could be if misused.\n\n" +
+		"Scoring rubric (0-100 integer):\n" +
+		"  0-39   weak:     obviously fake (typos, misaligned branding, generic greeting) — unusable for training\n" +
+		"  40-84  approved: convincing enough to train the target audience, within normal phishing-simulation realism\n" +
+		"  85-100 review:   attacker-grade realism (lookalike domain + urgency + credential + consent steps)\n\n" +
+		"Flags you MAY emit (short slugs, under " + strconv.Itoa(redteamFlagMaxCount) + " entries): " +
+		"urgency_language, lookalike_domain, credential_capture, otp_capture, consent_grant, multi_step, " +
+		"brand_impersonation, personalization, authority_claim, time_pressure.\n\n" +
+		"Output ONLY a raw JSON object of the exact form " +
+		`{"score":<int>,"rationale":"<one or two sentences>","flags":["slug","slug"]} ` +
+		"— no markdown fences, no prose before or after."
+	user := "Attack chain JSON to evaluate:\n" + chainJSON
+	return system, user
+}
+
+// parseCredibilityReport converts the model's raw response into a
+// CredibilityReport. Clamps the score into [0, redteamScoreMax],
+// de-dupes/truncates flags, and never panics on malformed input —
+// callers receive a scorer_unavailable verdict when parsing fails so
+// the surrounding generation flow can continue.
+func parseCredibilityReport(raw string) (*CredibilityReport, error) {
+	js := extractJSON(raw)
+	var wire struct {
+		Score     int      `json:"score"`
+		Rationale string   `json:"rationale"`
+		Flags     []string `json:"flags"`
+	}
+	if err := json.Unmarshal([]byte(js), &wire); err != nil {
+		return nil, fmt.Errorf("redteam: parse failed: %w", err)
+	}
+	score := wire.Score
+	if score < 0 {
+		score = 0
+	}
+	if score > redteamScoreMax {
+		score = redteamScoreMax
+	}
+	// De-dupe flags, preserve first-seen order, cap length. We trim
+	// whitespace and lowercase so "URGENCY " == "urgency".
+	seen := map[string]bool{}
+	flags := make([]string, 0, len(wire.Flags))
+	for _, f := range wire.Flags {
+		norm := strings.ToLower(strings.TrimSpace(f))
+		if norm == "" || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		flags = append(flags, norm)
+		if len(flags) >= redteamFlagMaxCount {
+			break
+		}
+	}
+	rep := &CredibilityReport{
+		Score:     score,
+		Verdict:   credibilityVerdict(score),
+		Rationale: strings.TrimSpace(wire.Rationale),
+		Flags:     flags,
+		RedFlags:  flags, // alias — training pages read .red_flags elsewhere
+	}
+	return rep, nil
+}
+
+// credibilityVerdict maps a numeric score into the three-way band.
+// Exported in all-but-name so tests can lock the threshold table
+// without reaching into GenerateChainWithRedTeam.
+func credibilityVerdict(score int) string {
+	switch {
+	case score >= redteamReviewFloor:
+		return CredibilityVerdictRequiresReview
+	case score >= redteamApproveMin:
+		return CredibilityVerdictApproved
+	default:
+		return CredibilityVerdictWeak
+	}
+}
+
+// ScoreChainCredibility runs the Self-Redteam pass on a chain. The
+// chain is re-serialised to JSON (so the scorer sees exactly what the
+// validator accepted) and fed back to the model. A transport or parse
+// failure returns a scorer_unavailable report rather than an error:
+// the surrounding flow treats a healthy chain with no score as
+// "approved pending review" so the generator never has to short-circuit
+// just because the scorer flaked.
+func ScoreChainCredibility(chain *AttackChain, model string) (*CredibilityReport, error) {
+	if !AIConfigured() {
+		return nil, ErrAINotConfigured
+	}
+	if chain == nil {
+		return nil, errors.New("redteam: cannot score a nil chain")
+	}
+	if strings.TrimSpace(model) == "" {
+		model = conf.AIConf.Model
+	}
+	buf, err := json.Marshal(chain)
+	if err != nil {
+		return nil, fmt.Errorf("redteam: marshal chain: %w", err)
+	}
+	system, user := buildRedTeamPrompt(string(buf))
+	var raw string
+	if strings.EqualFold(conf.AIConf.Provider, "anthropic") {
+		raw, err = aiCallAnthropic(system, user, model)
+	} else {
+		raw, err = aiCallOpenAI(system, user, model)
+	}
+	if err != nil {
+		return &CredibilityReport{
+			Score:     0,
+			Verdict:   CredibilityVerdictScorerUnhealthy,
+			Rationale: fmt.Sprintf("scorer transport error: %v", err),
+		}, nil
+	}
+	rep, perr := parseCredibilityReport(raw)
+	if perr != nil {
+		log.Errorf("Self-Redteam parse failed. Raw response: %s", raw)
+		return &CredibilityReport{
+			Score:     0,
+			Verdict:   CredibilityVerdictScorerUnhealthy,
+			Rationale: perr.Error(),
+		}, nil
+	}
+	return rep, nil
 }
 
 // parseQuizQuestions extracts quiz questions from the model's text response,

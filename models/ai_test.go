@@ -183,3 +183,121 @@ func TestGenerateChain_givesUpAfterMaxAttempts(t *testing.T) {
 		t.Fatalf("expected 2 audit entries, got %+v", issues)
 	}
 }
+
+// --------------------------------------------------------------------
+// Enhancement #4 — Self-Redteam credibility scoring tests
+// (pure-logic: no AI round-trips, so no httptest.Server needed)
+// --------------------------------------------------------------------
+
+// TestCredibilityVerdict_bands anchors the threshold table so the UI
+// can trust the band mapping. The boundary values are the critical
+// ones — off-by-one on these decides whether a chain gets human review.
+func TestCredibilityVerdict_bands(t *testing.T) {
+	cases := []struct {
+		score int
+		want  string
+	}{
+		{0, CredibilityVerdictWeak},
+		{redteamApproveMin - 1, CredibilityVerdictWeak},
+		{redteamApproveMin, CredibilityVerdictApproved},
+		{(redteamApproveMin + redteamReviewFloor) / 2, CredibilityVerdictApproved},
+		{redteamReviewFloor - 1, CredibilityVerdictApproved},
+		{redteamReviewFloor, CredibilityVerdictRequiresReview},
+		{100, CredibilityVerdictRequiresReview},
+	}
+	for _, c := range cases {
+		if got := credibilityVerdict(c.score); got != c.want {
+			t.Errorf("score=%d: got %q, want %q", c.score, got, c.want)
+		}
+	}
+}
+
+// TestParseCredibilityReport_cleanJSON confirms the happy path: a
+// typical bare JSON response produces the expected verdict + flags,
+// and the mirror field RedFlags gets populated alongside Flags for
+// legacy template compatibility.
+func TestParseCredibilityReport_cleanJSON(t *testing.T) {
+	raw := `{"score":72,"rationale":"Convincing OTP step but domain is flagged","flags":["urgency_language","otp_capture"]}`
+	rep, err := parseCredibilityReport(raw)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if rep.Score != 72 {
+		t.Errorf("score: got %d, want 72", rep.Score)
+	}
+	if rep.Verdict != CredibilityVerdictApproved {
+		t.Errorf("verdict: got %q, want %q", rep.Verdict, CredibilityVerdictApproved)
+	}
+	if len(rep.Flags) != 2 || rep.Flags[0] != "urgency_language" {
+		t.Errorf("flags: got %v, want [urgency_language otp_capture]", rep.Flags)
+	}
+	if len(rep.RedFlags) != len(rep.Flags) {
+		t.Errorf("RedFlags should mirror Flags, got %v vs %v", rep.RedFlags, rep.Flags)
+	}
+}
+
+// TestParseCredibilityReport_toleratesFences keeps parse behaviour
+// consistent with the rest of the AI pipeline (pretext, quiz). Some
+// providers wrap output in a fenced block even when the system prompt
+// forbids it — the parser must still extract the JSON.
+func TestParseCredibilityReport_toleratesFences(t *testing.T) {
+	raw := "```json\n{\"score\":92,\"rationale\":\"Attacker-grade\",\"flags\":[\"lookalike_domain\",\"consent_grant\"]}\n```"
+	rep, err := parseCredibilityReport(raw)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if rep.Verdict != CredibilityVerdictRequiresReview {
+		t.Errorf("fenced high score: verdict %q, want %q", rep.Verdict, CredibilityVerdictRequiresReview)
+	}
+}
+
+// TestParseCredibilityReport_clampsAndDedupes guards against a model
+// that returns an out-of-range score or a sloppy flag list. The score
+// is clamped to [0, 100], and flags are lowercase-trimmed + deduped +
+// capped so a flood of duplicate tags cannot blow up the UI render.
+func TestParseCredibilityReport_clampsAndDedupes(t *testing.T) {
+	raw := `{"score":999,"rationale":"","flags":["URGENCY","urgency","  urgency  ","consent","consent","CONSENT","otp","lookalike","brand","auth","time","extra"]}`
+	rep, err := parseCredibilityReport(raw)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if rep.Score != redteamScoreMax {
+		t.Errorf("clamped score: got %d, want %d", rep.Score, redteamScoreMax)
+	}
+	if len(rep.Flags) > redteamFlagMaxCount {
+		t.Errorf("flag cap: got %d flags, want <= %d", len(rep.Flags), redteamFlagMaxCount)
+	}
+	seen := map[string]bool{}
+	for _, f := range rep.Flags {
+		if seen[f] {
+			t.Errorf("duplicate flag after normalisation: %q in %v", f, rep.Flags)
+		}
+		seen[f] = true
+	}
+}
+
+// TestParseCredibilityReport_rejectsMalformed returns an error (not a
+// panic or a zero-value report) when the input is not even JSON-like.
+// This drives the caller into the scorer_unavailable path.
+func TestParseCredibilityReport_rejectsMalformed(t *testing.T) {
+	if _, err := parseCredibilityReport("I think this is a 7 out of 10 phishing chain."); err == nil {
+		t.Fatal("expected parse error on prose-only input")
+	}
+}
+
+// TestBuildRedTeamPrompt_mentionsCriticalKeywords is a sanity check
+// on the prompt: if any of these anchors disappear the scorer's
+// behaviour could silently drift. The thesis depends on the prompt
+// being recoverable from git — this test fails loudly if someone
+// edits out a critical instruction.
+func TestBuildRedTeamPrompt_mentionsCriticalKeywords(t *testing.T) {
+	system, user := buildRedTeamPrompt(`{"id":"demo"}`)
+	for _, must := range []string{"0-39", "40-84", "85-100", "rationale", "flags", "Output ONLY"} {
+		if !strings.Contains(system, must) {
+			t.Errorf("system prompt missing anchor %q", must)
+		}
+	}
+	if !strings.Contains(user, `"id":"demo"`) {
+		t.Errorf("user prompt should quote the chain JSON verbatim")
+	}
+}

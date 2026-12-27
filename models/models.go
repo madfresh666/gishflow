@@ -253,5 +253,32 @@ func Setup(c *config.Config) error {
 			return err
 		}
 	}
+	// Load bundled attack-chain fixtures into the registry if the
+	// directory is present. A missing directory is not an error — chains
+	// are a thesis feature; a vanilla deploy without them should still
+	// come up cleanly.
+	if _, statErr := os.Stat("chains/examples"); statErr == nil {
+		chains, issues, cerr := LoadChainsFromDir("chains/examples")
+		if cerr != nil {
+			log.Errorf("chain registry load: %v", cerr)
+		}
+		for _, iss := range issues {
+			log.Errorf("chain registry: %s: %s", iss.Path, iss.Message)
+		}
+		log.Infof("chain registry: loaded %d chain(s) from chains/examples", len(chains))
+	}
+	// Load the default ADE policy (Enhancement #2) if the file is
+	// present. Policies are optional — a deploy without one simply
+	// returns 503 from the ADE endpoints, so vanilla installs come
+	// up cleanly.
+	if _, statErr := os.Stat("policies/default.json"); statErr == nil {
+		p, perr := LoadPolicyFile("policies/default.json")
+		if perr != nil {
+			log.Errorf("ade policy load: %v", perr)
+		} else {
+			SetActivePolicy(p)
+			log.Infof("ade policy: loaded %d rule(s) from policies/default.json", len(p.Rules))
+		}
+	}
 	return nil
 }

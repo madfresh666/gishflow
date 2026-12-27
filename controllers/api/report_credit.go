@@ -9,6 +9,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"time"
 
 	ctx "github.com/gophish/gophish/context"
@@ -61,4 +62,33 @@ func (as *Server) ReportCredits(w http.ResponseWriter, r *http.Request) {
 	default:
 		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusMethodNotAllowed)
 	}
+}
+
+// ReporterLeaderboard handles GET /api/report_credits/leaderboard. It
+// returns the top-N reporters for the operator, ranked by credits then
+// streak. Powers the admin-UI ranking widget that nudges occasional
+// reporters toward the next badge tier (Enhancement #5 — gamification
+// on top of C9).
+//
+// Query params:
+//
+//	limit  — optional, clamped to [1, 100] by the model layer (default 10).
+func (as *Server) ReporterLeaderboard(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		JSONResponse(w, models.Response{Success: false, Message: "Method not allowed"}, http.StatusMethodNotAllowed)
+		return
+	}
+	uid := ctx.Get(r, "user_id").(int64)
+	limit := 10
+	if q := r.URL.Query().Get("limit"); q != "" {
+		if n, err := strconv.Atoi(q); err == nil {
+			limit = n
+		}
+	}
+	rows, err := models.GetReporterLeaderboard(uid, limit)
+	if err != nil {
+		JSONResponse(w, models.Response{Success: false, Message: err.Error()}, http.StatusInternalServerError)
+		return
+	}
+	JSONResponse(w, rows, http.StatusOK)
 }

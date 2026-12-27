@@ -1,0 +1,152 @@
+{{define "body"}}
+<div class="col-sm-9 col-sm-offset-3 col-md-10 col-md-offset-2 main">
+    <h1 class="page-header">Thesis Dashboard
+        <small class="text-muted" style="font-size:14px;">
+            research-platform overview &mdash; auto-refresh every 60s
+        </small>
+    </h1>
+    <p class="text-muted" style="margin-top:-8px;">
+        Rolls up the three enhancement batches: BRS&nbsp;2.0 risk signals, ADE
+        adaptive-difficulty rules, A/B experimentation, ATT&amp;CK coverage, and
+        gamification. Every endpoint surfaced here is live &mdash; a
+        failed fetch leaves the card empty with an inline error rather
+        than blocking the rest of the page.
+    </p>
+    <div id="flashes" class="row"></div>
+
+    <div class="row" style="margin-bottom:12px;">
+        <div class="col-sm-3">
+            <div class="panel panel-default">
+                <div class="panel-heading">Participants</div>
+                <div class="panel-body" style="font-size:28px;" id="thDashParticipants">&mdash;</div>
+            </div>
+        </div>
+        <div class="col-sm-3">
+            <div class="panel panel-default">
+                <div class="panel-heading">Median risk</div>
+                <div class="panel-body" style="font-size:28px;" id="thDashMedianRisk">&mdash;</div>
+            </div>
+        </div>
+        <div class="col-sm-3">
+            <div class="panel panel-default">
+                <div class="panel-heading">ATT&amp;CK coverage</div>
+                <div class="panel-body" style="font-size:28px;" id="thDashMitre">&mdash;
+                    <small class="text-muted" style="font-size:14px;">techniques</small>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-3">
+            <div class="panel panel-default">
+                <div class="panel-heading">Report credits</div>
+                <div class="panel-body" style="font-size:28px;" id="thDashCredits">&mdash;</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-sm-6">
+            <div class="panel panel-default">
+                <div class="panel-heading">Risk level distribution</div>
+                <div class="panel-body">
+                    <table class="table table-condensed">
+                        <thead><tr><th>Level</th><th class="text-right">Users</th></tr></thead>
+                        <tbody id="thDashLevelsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+        <div class="col-sm-6">
+            <div class="panel panel-default">
+                <div class="panel-heading">Top reporters</div>
+                <div class="panel-body">
+                    <table class="table table-condensed">
+                        <thead><tr><th>Email</th><th class="text-right">Credits</th><th class="text-right">Streak (wk)</th></tr></thead>
+                        <tbody id="thDashReportersBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="row">
+        <div class="col-sm-6">
+            <div class="panel panel-default">
+                <div class="panel-heading">Badges distributed</div>
+                <div class="panel-body" id="thDashBadges"><span class="text-muted">&mdash;</span></div>
+            </div>
+        </div>
+        <div class="col-sm-6">
+            <div class="panel panel-default">
+                <div class="panel-heading">
+                    Research tools
+                    <small class="text-muted" style="font-size:12px;">
+                        &mdash; direct API links for the thesis walk-through
+                    </small>
+                </div>
+                <div class="panel-body">
+                    <ul style="padding-left:18px;margin-bottom:0;">
+                        <li><a href="/api/attack/navigator?scope=fleet">ATT&amp;CK Navigator layer (fleet)</a></li>
+                        <li><a href="/api/attack/gaps?profile=default">Coverage gap report (default profile)</a></li>
+                        <li><a href="/api/ai/realism/priors">Realism priors</a></li>
+                        <li><a href="/api/ade/policy">Active ADE policy</a></li>
+                        <li><a href="/api/experiments">Experiments (list)</a></li>
+                        <li><a href="/api/report_credits/leaderboard">Reporter leaderboard</a></li>
+                        <li><a href="/api/chains/bundle">Chain bundle (export)</a></li>
+                        <li><a href="/api/metrics">Prometheus metrics</a></li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+(function(){
+    var fmtPct = function(x){ return (x*100).toFixed(1) + '%'; };
+    function render(ov){
+        if(!ov) return;
+        document.getElementById('thDashParticipants').textContent = ov.participants;
+        document.getElementById('thDashMedianRisk').textContent = ov.median_risk_score;
+        document.getElementById('thDashMitre').innerHTML = ov.mitre_coverage + ' <small class="text-muted" style="font-size:14px;">techniques</small>';
+        document.getElementById('thDashCredits').textContent = ov.total_report_credits;
+        var levelsBody = document.getElementById('thDashLevelsBody');
+        levelsBody.innerHTML = '';
+        Object.keys(ov.risk_level_counts || {}).forEach(function(level){
+            var tr = document.createElement('tr');
+            tr.innerHTML = '<td>' + level + '</td><td class="text-right">' + ov.risk_level_counts[level] + '</td>';
+            levelsBody.appendChild(tr);
+        });
+        var rb = document.getElementById('thDashReportersBody');
+        rb.innerHTML = '';
+        (ov.top_reporters || []).forEach(function(r){
+            var tr = document.createElement('tr');
+            tr.innerHTML = '<td>' + (r.reporter_email || r.email) + '</td>'
+                + '<td class="text-right">' + (r.credits || 0) + '</td>'
+                + '<td class="text-right">' + (r.streak_weeks || 0) + '</td>';
+            rb.appendChild(tr);
+        });
+        var bd = document.getElementById('thDashBadges');
+        var badges = ov.badge_counts || {};
+        var keys = Object.keys(badges);
+        if(keys.length === 0){
+            bd.innerHTML = '<span class="text-muted">No badges awarded yet.</span>';
+        } else {
+            bd.innerHTML = keys.map(function(k){
+                return '<span class="label label-primary" style="margin-right:6px;font-size:12px;">'
+                    + k + ' &times; ' + badges[k] + '</span>';
+            }).join('');
+        }
+    }
+    function load(){
+        fetch('/api/dashboard/overview', {credentials:'same-origin', headers:{'Accept':'application/json'}})
+            .then(function(r){ return r.json(); })
+            .then(render)
+            .catch(function(e){
+                var p = document.getElementById('thDashParticipants');
+                if(p) p.textContent = 'err';
+            });
+    }
+    load();
+    setInterval(load, 60000);
+})();
+</script>
+{{end}}

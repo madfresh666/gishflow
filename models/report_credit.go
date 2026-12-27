@@ -13,6 +13,7 @@ package models
 import (
 	"errors"
 	"net/mail"
+	"sort"
 	"strings"
 	"time"
 )
@@ -107,4 +108,221 @@ func reportCreditReductionFor(email string, counts map[string]int) int {
 		reduction = reportCreditCap
 	}
 	return reduction
+}
+
+// --------------------------------------------------------------------
+// Enhancement #5 — Gamification signals built on the report ledger.
+//
+// The report-phish ledger already rewards volume; this group adds
+// *consistency* (streak) and *milestone* (badges) signals so the
+// awareness programme can nudge the long-tail of occasional reporters
+// into regular reporters. This is the response to the RL simulator
+// paper (ICAIR 2025): their gamification sits detached from the risk
+// model — here we wire a bounded streak bonus directly into the
+// auditable scoring formula, and keep the badges as pure metadata so
+// the display layer can celebrate milestones without inflating risk.
+// --------------------------------------------------------------------
+
+// Reporter badge tiers. Ordered so the highest-earned badge is the
+// last entry in the returned slice.
+const (
+	ReporterBadgeFirstReport = "First Report"
+	ReporterBadgeReporter    = "Reporter"
+	ReporterBadgeVigilant    = "Vigilant"
+	ReporterBadgeGuardian    = "Guardian"
+	ReporterBadgeChampion    = "Champion"
+)
+
+// badgeTiers defines the minimum credit count required for each tier.
+// Kept as a slice (not a map) so iteration order is stable — the
+// admin dashboard renders them in this order.
+var badgeTiers = []struct {
+	name     string
+	minCount int
+}{
+	{ReporterBadgeFirstReport, 1},
+	{ReporterBadgeReporter, 5},
+	{ReporterBadgeVigilant, 15},
+	{ReporterBadgeGuardian, 30},
+	{ReporterBadgeChampion, 60},
+}
+
+// BadgesFor returns every badge the given credit count qualifies for,
+// in increasing-tier order. Callers typically display the last one as
+// the "current" badge and the full list for a progress ladder UI.
+func BadgesFor(credits int) []string {
+	out := make([]string, 0, len(badgeTiers))
+	for _, b := range badgeTiers {
+		if credits >= b.minCount {
+			out = append(out, b.name)
+		}
+	}
+	return out
+}
+
+// NextBadge returns the next unearned badge and the credit count still
+// required to earn it. Empty name + zero remaining when every badge
+// has been earned. Powers the "4 more reports to Guardian!" nudge.
+func NextBadge(credits int) (name string, remaining int) {
+	for _, b := range badgeTiers {
+		if credits < b.minCount {
+			return b.name, b.minCount - credits
+		}
+	}
+	return "", 0
+}
+
+// Reporter streak — how many consecutive 7-day windows (ending now)
+// contain at least one credit. The threshold keeps the signal
+// forgiving of weekends and short holidays, without rewarding a
+// reporter who filed one credit six months ago.
+//
+// reporterStreakPointsPerWeek: each week in the current streak hides
+// one additional point of risk. The cap is deliberately smaller than
+// reportCreditCap so volume reporting remains the dominant signal,
+// and streak is the tiebreaker between two equally-productive
+// reporters.
+const (
+	reporterStreakWindowDays       = 7
+	reporterStreakPointsPerWeek    = 1
+	reporterStreakCap              = 6
+	reporterStreakMaxLookbackWeeks = 52 // guard against unbounded iteration
+)
+
+// computeReporterStreak returns the number of consecutive
+// reporterStreakWindowDays-long windows ending at `now` that contain
+// at least one credit in `received`. Zero when `received` is empty or
+// when there is any gap longer than one window.
+//
+// The input does not need to be sorted — the function scans it
+// linearly to assign each timestamp to a window bucket, then counts
+// the longest run that starts at window 0. This keeps hot-path cost
+// at O(len(received)) and leaves sorting to the caller when they need
+// it for other reasons.
+func computeReporterStreak(received []time.Time, now time.Time) int {
+	if len(received) == 0 {
+		return 0
+	}
+	windowSec := float64(reporterStreakWindowDays) * 24 * 3600
+	// occupied[w] = true when at least one credit fell inside the
+	// window [now - (w+1)*window, now - w*window). Window 0 is the
+	// week ending now; window 1 is the week before that; etc.
+	occupied := map[int]bool{}
+	for _, t := range received {
+		if t.IsZero() || t.After(now) {
+			continue
+		}
+		age := now.Sub(t).Seconds()
+		w := int(age / windowSec)
+		if w < 0 {
+			w = 0
+		}
+		if w >= reporterStreakMaxLookbackWeeks {
+			continue
+		}
+		occupied[w] = true
+	}
+	streak := 0
+	for w := 0; w < reporterStreakMaxLookbackWeeks; w++ {
+		if !occupied[w] {
+			break
+		}
+		streak++
+	}
+	return streak
+}
+
+// reporterStreakReduction converts a streak length into the bounded
+// risk-score reduction. Shares the clamp-at-zero contract with the
+// other *Reduction helpers so callers can add unconditionally.
+func reporterStreakReduction(streakWeeks int) int {
+	b := streakWeeks * reporterStreakPointsPerWeek
+	if b > reporterStreakCap {
+		b = reporterStreakCap
+	}
+	if b < 0 {
+		b = 0
+	}
+	return b
+}
+
+// GetReporterStreak returns the current streak length for the given
+// reporter under the given operator. Zero when the reporter has never
+// filed a credit. Powers the admin dashboard streak column and the
+// risk aggregator's streak bonus.
+func GetReporterStreak(uid int64, email string) (int, error) {
+	rows := []ReportCredit{}
+	normEmail := strings.ToLower(strings.TrimSpace(email))
+	if err := db.Where("user_id = ? AND reporter_email = ?", uid, normEmail).Find(&rows).Error; err != nil {
+		return 0, err
+	}
+	received := make([]time.Time, 0, len(rows))
+	for _, r := range rows {
+		received = append(received, r.ReceivedAt)
+	}
+	return computeReporterStreak(received, time.Now().UTC()), nil
+}
+
+// ReporterLeaderEntry is one row of the reporter leaderboard — the
+// public-facing summary used by the admin dashboard ranking widget.
+// Intentionally does not include per-credit detail; callers that need
+// the ledger can hit GetReportCredits directly.
+type ReporterLeaderEntry struct {
+	ReporterEmail string   `json:"reporter_email"`
+	Credits       int      `json:"credits"`
+	StreakWeeks   int      `json:"streak_weeks"`
+	Badges        []string `json:"badges"`
+	CurrentBadge  string   `json:"current_badge,omitempty"`
+}
+
+// GetReporterLeaderboard returns the top-N reporters for the operator,
+// ranked first by credit count and then (as a tiebreaker) by streak.
+// Limit is clamped to [1, 100] so a slow query from a malformed admin
+// request cannot stall the dashboard.
+func GetReporterLeaderboard(uid int64, limit int) ([]ReporterLeaderEntry, error) {
+	if limit < 1 {
+		limit = 10
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	rows := []ReportCredit{}
+	if err := db.Where("user_id = ?", uid).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	byEmail := map[string][]time.Time{}
+	for _, r := range rows {
+		byEmail[r.ReporterEmail] = append(byEmail[r.ReporterEmail], r.ReceivedAt)
+	}
+	now := time.Now().UTC()
+	entries := make([]ReporterLeaderEntry, 0, len(byEmail))
+	for email, ts := range byEmail {
+		credits := len(ts)
+		badges := BadgesFor(credits)
+		current := ""
+		if len(badges) > 0 {
+			current = badges[len(badges)-1]
+		}
+		entries = append(entries, ReporterLeaderEntry{
+			ReporterEmail: email,
+			Credits:       credits,
+			StreakWeeks:   computeReporterStreak(ts, now),
+			Badges:        badges,
+			CurrentBadge:  current,
+		})
+	}
+	// Sort by credits DESC, then streak DESC, then email ASC for determinism.
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Credits != entries[j].Credits {
+			return entries[i].Credits > entries[j].Credits
+		}
+		if entries[i].StreakWeeks != entries[j].StreakWeeks {
+			return entries[i].StreakWeeks > entries[j].StreakWeeks
+		}
+		return entries[i].ReporterEmail < entries[j].ReporterEmail
+	})
+	if len(entries) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
 }

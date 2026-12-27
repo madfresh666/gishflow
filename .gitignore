@@ -38,3 +38,8 @@ run-config.json
 # Local dev server run logs
 run_stdout.log
 run_stderr.log
+
+# Local dev scratch artifacts
+dev-config.json
+dev-gophish.db
+dev-server.log

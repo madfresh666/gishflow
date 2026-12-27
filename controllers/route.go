@@ -134,6 +134,7 @@ func (as *AdminServer) registerRoutes() {
 	router.HandleFunc("/landing_pages", mid.Use(as.LandingPages, mid.RequireLogin))
 	router.HandleFunc("/training_pages", mid.Use(as.TrainingPages, mid.RequireLogin))
 	router.HandleFunc("/risk", mid.Use(as.Risk, mid.RequireLogin))
+	router.HandleFunc("/thesis", mid.Use(as.ThesisDashboard, mid.RequireLogin))
 	router.HandleFunc("/qr", mid.Use(as.QRGenerator, mid.RequireLogin))
 	router.HandleFunc("/line_contacts", mid.Use(as.LineContacts, mid.RequireLogin))
 	router.HandleFunc("/sending_profiles", mid.Use(as.SendingProfiles, mid.RequireLogin))
@@ -254,6 +255,17 @@ func (as *AdminServer) Risk(w http.ResponseWriter, r *http.Request) {
 	params := newTemplateParams(r)
 	params.Title = "Risk"
 	getTemplate(w, "risk").ExecuteTemplate(w, "base", params)
+}
+
+// ThesisDashboard renders the thesis-oriented overview page that
+// surfaces the batch-1 + batch-2 + batch-3 signals (fleet overview,
+// MITRE coverage, badges, top reporters) in one screen. Deep-links
+// to the raw /api endpoints for every signal so a thesis reviewer
+// can walk the auditable path.
+func (as *AdminServer) ThesisDashboard(w http.ResponseWriter, r *http.Request) {
+	params := newTemplateParams(r)
+	params.Title = "Thesis Dashboard"
+	getTemplate(w, "thesis_dashboard").ExecuteTemplate(w, "base", params)
 }
 
 // QRGenerator renders the standalone QR code generator

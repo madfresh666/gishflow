@@ -3,26 +3,45 @@ package models
 import (
 	"math"
 	"sort"
+	"strings"
 	"time"
 )
 
 // RiskScore represents a single recipient's aggregated susceptibility risk
 // across every campaign they have participated in.
+//
+// The score composition is intentionally transparent: every field below
+// the raw tallies (Submitted/Clicked/...) is a signed component that
+// contributed to Score, so the admin dashboard can render a stacked
+// breakdown without re-deriving anything server-side. The additive
+// (penalty) signals borrow from PhishSim's click-latency factor
+// (JSSCI 2025); the MITRE diversity bonus is novel to GishFlow and
+// uses the per-chain ATT&CK tags added in B5.
 type RiskScore struct {
-	Email           string `json:"email"`
-	FirstName       string `json:"first_name"`
-	LastName        string `json:"last_name"`
-	Position        string `json:"position"`
-	Score           int    `json:"score"`
-	Level           string `json:"level"`
-	Campaigns       int    `json:"campaigns"`
-	Submitted       int    `json:"submitted"`
-	Clicked         int    `json:"clicked"`
-	Opened          int    `json:"opened"`
-	Reported        int    `json:"reported"`
-	Trained         int    `json:"trained"`
-	ReportCredits   int    `json:"report_credits"`    // from the report-phish ledger (C9)
-	CreditReducedBy int    `json:"credit_reduced_by"` // points subtracted from the score by credits
+	Email            string   `json:"email"`
+	FirstName        string   `json:"first_name"`
+	LastName         string   `json:"last_name"`
+	Position         string   `json:"position"`
+	Score            int      `json:"score"`
+	Level            string   `json:"level"`
+	Campaigns        int      `json:"campaigns"`
+	Submitted        int      `json:"submitted"`
+	Clicked          int      `json:"clicked"`
+	Opened           int      `json:"opened"`
+	Reported         int      `json:"reported"`
+	Trained          int      `json:"trained"`
+	ReportCredits    int      `json:"report_credits"`      // from the report-phish ledger (C9)
+	CreditReducedBy  int      `json:"credit_reduced_by"`   // points subtracted from the score by credits
+	FastClicks       int      `json:"fast_clicks"`         // campaigns where the click arrived faster than the fast-click threshold
+	FastClickAddedBy int      `json:"fast_click_added_by"` // points added by the fast-click signal (PhishSim-inspired)
+	MitreCoverage    int      `json:"mitre_coverage"`      // distinct MITRE ATT&CK techniques this user has been simulated against
+	MitreReducedBy   int      `json:"mitre_reduced_by"`    // points subtracted by the MITRE-diversity bonus (GishFlow-novel)
+	StreakWeeks      int      `json:"streak_weeks"`        // consecutive 7-day windows with ≥1 report credit (Enhancement #5)
+	StreakReducedBy  int      `json:"streak_reduced_by"`   // points subtracted by the reporter-streak bonus
+	ReporterBadges   []string `json:"reporter_badges"`     // milestone badges earned from cumulative credits
+	CurrentBadge     string   `json:"current_badge,omitempty"`
+	NextBadgeName    string   `json:"next_badge_name,omitempty"` // for progress-ladder display
+	NextBadgeIn      int      `json:"next_badge_in,omitempty"`   // credits still required to earn NextBadgeName
 }
 
 // GroupRisk represents the rolled-up risk for a group ("department").
@@ -42,6 +61,32 @@ const (
 	riskReport         = -15
 	riskTrained        = -10
 	riskMaxPerCampaign = 40
+)
+
+// BRS 2.0 signals — additive adjustments applied once per recipient
+// (not per campaign) on top of the decayed per-campaign average.
+//
+// Fast-click penalty is adapted from PhishSim's click-latency factor
+// (JSSCI 2025). We use an absolute threshold rather than a per-campaign
+// z-score so the signal degrades gracefully when a campaign has only a
+// handful of participants (a z-score over N=2 is noise). A click is
+// counted as "fast" only when both timestamps are present and the lag
+// is strictly positive — this skips legacy results that pre-date
+// Result.SendDate and malformed rows where ModifiedDate precedes send.
+//
+// MITRE diversity bonus is novel to GishFlow: a recipient simulated
+// against many distinct ATT&CK techniques has been trained more broadly
+// and earns a bounded risk reduction. It composes with — not replaces —
+// the existing report-credit reduction so a well-trained reporter is
+// recognized twice: for the breadth of exposure and for the act of
+// reporting live mail.
+const (
+	riskFastClickThresholdSeconds  = 30.0
+	riskFastClickPointsPerCampaign = 3
+	riskFastClickCap               = 12
+
+	riskMitreBonusPerTechnique = 2
+	riskMitreBonusCap          = 12
 )
 
 // riskHalfLifeDays is how long it takes an isolated risky action to lose half of
@@ -183,6 +228,86 @@ func loadChainStatesForResults(results []Result) map[int64]*ChainState {
 	return out
 }
 
+// isFastClick reports whether the recipient reacted to the phishing
+// email faster than riskFastClickThresholdSeconds. Fast reactions are
+// associated with low-scrutiny ("System 1") responses and thus elevated
+// susceptibility — this signal is adapted from the click-latency factor
+// in PhishSim (JSSCI 2025), simplified to an absolute threshold so it
+// still works on campaigns too small for a reliable per-campaign baseline.
+//
+// Only clicks and data-submits count; a bare EventOpened fires from the
+// tracking pixel which can be triggered automatically by an email
+// previewer and is a poor indicator of user haste.
+func isFastClick(r Result) bool {
+	if r.SendDate.IsZero() || r.ModifiedDate.IsZero() {
+		return false
+	}
+	if r.Status != EventClicked && r.Status != EventDataSubmit {
+		return false
+	}
+	latency := r.ModifiedDate.Sub(r.SendDate).Seconds()
+	return latency > 0 && latency < riskFastClickThresholdSeconds
+}
+
+// collectMitreForResults returns the de-duplicated, sorted set of MITRE
+// ATT&CK technique ids that the given results collectively exercised,
+// looked up via each result's paired ChainState and the chain registry.
+// Legacy single-step campaigns (those with no ChainState) contribute
+// nothing. The returned slice is intentionally a slice rather than a
+// set so callers can both len() it and surface it verbatim in diagnostic
+// responses — the risk aggregator cares only about len().
+func collectMitreForResults(results []Result, stateByResult map[int64]*ChainState) []string {
+	seen := map[string]bool{}
+	for _, r := range results {
+		cs, ok := stateByResult[r.Id]
+		if !ok {
+			continue
+		}
+		chain := GetChain(cs.ChainId)
+		if chain == nil {
+			continue
+		}
+		for _, t := range chain.MitreTechniques() {
+			seen[t] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for t := range seen {
+		out = append(out, t)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// fastClickBonus returns the risk-score points added by the fast-click
+// signal — one fixed bump per fast click, capped so a single bad week
+// cannot blow past the cap. Separated into its own function so tests
+// can pin the formula without reaching into GetUserRiskScores.
+func fastClickBonus(fastClicks int) int {
+	b := fastClicks * riskFastClickPointsPerCampaign
+	if b > riskFastClickCap {
+		b = riskFastClickCap
+	}
+	if b < 0 {
+		b = 0
+	}
+	return b
+}
+
+// mitreDiversityBonus returns the risk-score points subtracted by the
+// MITRE-diversity signal — fixed credit per unique technique, capped.
+// Separated into its own function for the same reason as fastClickBonus.
+func mitreDiversityBonus(uniqueTechniques int) int {
+	b := uniqueTechniques * riskMitreBonusPerTechnique
+	if b > riskMitreBonusCap {
+		b = riskMitreBonusCap
+	}
+	if b < 0 {
+		b = 0
+	}
+	return b
+}
+
 // riskLevel maps a 0-100 score to a Low / Medium / High band.
 func riskLevel(score int) string {
 	switch {
@@ -196,9 +321,10 @@ func riskLevel(score int) string {
 }
 
 type riskAgg struct {
-	rs  RiskScore
-	sum float64
-	n   int
+	rs         RiskScore
+	sum        float64
+	n          int
+	fastClicks int // BRS 2.0: incremented once per fast click across campaigns
 }
 
 // GetUserRiskScores computes a 0-100 risk score for every recipient that has
@@ -248,11 +374,42 @@ func GetUserRiskScores(uid int64) ([]RiskScore, error) {
 		a.sum += float64(riskContributionFor(r, stateByResult)) * recencyWeight(r.ModifiedDate, now)
 		a.n++
 		a.rs.Campaigns = a.n
+		// BRS 2.0 (fast-click): a click arriving unusually quickly after
+		// the send indicates low scrutiny — PhishSim-inspired signal.
+		if isFastClick(r) {
+			a.fastClicks++
+		}
 	}
 	// Report-phish credits (C9) further reduce the computed score —
 	// a user who regularly forwards real suspicious mail earns a
 	// bounded reduction regardless of simulated-campaign history.
 	credits, _ := GetReportCreditCountsByEmail(uid)
+
+	// Enhancement #5 (reporter streak): compute per-reporter streak
+	// from the raw ledger timestamps. Grouped by email like the
+	// MITRE coverage pass so a single query feeds both. An empty
+	// ledger or a DB error yields an empty map — the streak bonus
+	// then degrades to zero for every user.
+	streakByEmail := map[string]int{}
+	ledger := []ReportCredit{}
+	if err := db.Where("user_id = ?", uid).Find(&ledger).Error; err == nil {
+		tsByEmail := map[string][]time.Time{}
+		for _, r := range ledger {
+			tsByEmail[r.ReporterEmail] = append(tsByEmail[r.ReporterEmail], r.ReceivedAt)
+		}
+		for email, ts := range tsByEmail {
+			streakByEmail[email] = computeReporterStreak(ts, now)
+		}
+	}
+
+	// BRS 2.0 (MITRE diversity): precompute the set of ATT&CK techniques
+	// each recipient has been exposed to, so a broadly-trained user
+	// earns a bounded risk reduction. Grouping results by email once
+	// avoids an O(emails * results) scan in the final loop.
+	resultsByEmail := map[string][]Result{}
+	for _, r := range results {
+		resultsByEmail[r.Email] = append(resultsByEmail[r.Email], r)
+	}
 
 	scores := make([]RiskScore, 0, len(byEmail))
 	for _, a := range byEmail {
@@ -261,16 +418,47 @@ func GetUserRiskScores(uid int64) ([]RiskScore, error) {
 			avg = a.sum / float64(a.n)
 		}
 		score := int(math.Round(avg / float64(riskMaxPerCampaign) * 100))
+
+		// BRS 2.0: apply additive adjustments in a fixed order so the
+		// per-field *ReducedBy / *AddedBy breakdown stays consistent
+		// with the published Score. Order is: raw → +fast-click
+		// → -MITRE diversity → -report credit → clamp [0,100].
+		fcAdd := fastClickBonus(a.fastClicks)
+		score += fcAdd
+
+		mitreTechs := collectMitreForResults(resultsByEmail[a.rs.Email], stateByResult)
+		mitreBonus := mitreDiversityBonus(len(mitreTechs))
+		score -= mitreBonus
+
 		reduction := reportCreditReductionFor(a.rs.Email, credits)
 		score -= reduction
+
+		// Enhancement #5: streak reduction is applied after the
+		// credit reduction so the breakdown reads like a stacked
+		// bar in the admin UI (volume first, then consistency).
+		streak := streakByEmail[strings.ToLower(a.rs.Email)]
+		streakReduce := reporterStreakReduction(streak)
+		score -= streakReduce
+
 		if score > 100 {
 			score = 100
 		}
 		if score < 0 {
 			score = 0
 		}
+		a.rs.FastClicks = a.fastClicks
+		a.rs.FastClickAddedBy = fcAdd
+		a.rs.MitreCoverage = len(mitreTechs)
+		a.rs.MitreReducedBy = mitreBonus
 		a.rs.ReportCredits = credits[a.rs.Email]
 		a.rs.CreditReducedBy = reduction
+		a.rs.StreakWeeks = streak
+		a.rs.StreakReducedBy = streakReduce
+		a.rs.ReporterBadges = BadgesFor(credits[a.rs.Email])
+		if len(a.rs.ReporterBadges) > 0 {
+			a.rs.CurrentBadge = a.rs.ReporterBadges[len(a.rs.ReporterBadges)-1]
+		}
+		a.rs.NextBadgeName, a.rs.NextBadgeIn = NextBadge(credits[a.rs.Email])
 		a.rs.Score = score
 		a.rs.Level = riskLevel(score)
 		scores = append(scores, a.rs)
