@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "name": "fresh-user",
+      "match": {
+        "campaigns_max": 0
+      },
+      "select": {
+        "difficulty": "easy",
+        "require_quiz_step": true
+      }
+    },
+    {
+      "name": "struggling-high-tier",
+      "match": {
+        "tier": "High",
+        "quiz_accuracy_max": 0.5
+      },
+      "select": {
+        "difficulty": "easy",
+        "require_quiz_step": true
+      }
+    },
+    {
+      "name": "high-tier-consent-ready",
+      "match": {
+        "tier": "High"
+      },
+      "select": {
+        "mitre_includes": ["T1528"],
+        "difficulty": "hard"
+      }
+    },
+    {
+      "name": "low-coverage-breadth",
+      "match": {
+        "mitre_coverage_max": 1
+      },
+      "select": {
+        "mitre_novel_only": true,
+        "difficulty": "medium"
+      }
+    },
+    {
+      "name": "default-medium",
+      "match": {},
+      "select": {
+        "difficulty": "medium"
+      }
+    }
+  ]
+}

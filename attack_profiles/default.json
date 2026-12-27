@@ -1,0 +1,17 @@
+{
+  "name": "default",
+  "description": "Baseline coverage goal — Initial Access + Credential Access techniques commonly exercised by credential-phishing programmes.",
+  "techniques": [
+    "T1566",
+    "T1566.001",
+    "T1566.002",
+    "T1204",
+    "T1204.001",
+    "T1204.002",
+    "T1056.003",
+    "T1621",
+    "T1528",
+    "T1557"
+  ],
+  "tactics": ["TA0001", "TA0006"]
+}
