@@ -27,7 +27,7 @@ type PretextVariant struct {
 // ErrAINotConfigured is returned when the AI settings are missing.
 var ErrAINotConfigured = errors.New("AI is not configured - set the \"ai\" block (base_url, api_key, model) in config.json")
 
-var aiHTTPClient = &http.Client{Timeout: 60 * time.Second}
+var aiHTTPClient = &http.Client{Timeout: 120 * time.Second}
 
 // AIConfigured reports whether the AI generator has the settings it needs.
 func AIConfigured() bool {
@@ -623,10 +623,27 @@ func parseVariants(content string) ([]PretextVariant, error) {
 	return nil, errors.New("could not parse the AI response as pretext variants")
 }
 
-// extractJSON pulls the JSON payload out of a model response, stripping code
-// fences and any prose around it.
+// extractJSON pulls the JSON payload out of a model response, stripping
+// reasoning-model <think>...</think> blocks, markdown code fences, and any
+// prose around the JSON. Reasoning models (qwen, deepseek, some gemma) can
+// leak their chain-of-thought into the content stream; strip it first.
 func extractJSON(s string) string {
 	s = strings.TrimSpace(s)
+	// Strip <think>...</think> (reasoning models) and any other
+	// angle-bracketed pre-JSON section.
+	for {
+		open := strings.Index(s, "<think>")
+		if open < 0 {
+			break
+		}
+		close := strings.Index(s[open:], "</think>")
+		if close < 0 {
+			// Unterminated — drop everything from <think> onward.
+			s = s[:open]
+			break
+		}
+		s = s[:open] + s[open+close+len("</think>"):]
+	}
 	if i := strings.Index(s, "```"); i >= 0 {
 		s = s[i+3:]
 		s = strings.TrimPrefix(s, "json")
