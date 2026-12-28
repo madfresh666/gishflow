@@ -15,8 +15,11 @@ Everything the thesis document references lives either in
 
 ## How to reproduce every number in the paper
 
-1. `go test -count=1 ./models/ ./controllers/api/` → 79 passed, 1
-   FAILED (TestAttachment, pre-existing Windows CRLF — documented).
+1. `go test -count=1 ./models/ ./controllers/api/` → all tests
+   pass. (The previously-documented `TestAttachment` failure on
+   Windows was tracked to Go's `archive/zip` emitting different
+   DEFLATE/extended-timestamp bytes than the baked-in fixtures;
+   the test now compares the inner Office-XML files semantically.)
 2. `go test -bench=. -benchmem -run=^$ ./models/` → fills in the
    latency table in [`enhancements.md`](enhancements.md) §5.1.
 3. Policy walk-through — follow

@@ -9,6 +9,11 @@ Dockerfile        text eol=lf
 *.yml             text eol=lf
 *.yaml            text eol=lf
 
+# Attachment-template test fixtures compare bytes exactly, so their line
+# endings must stay LF even when checked out on Windows (fixes
+# TestAttachment under core.autocrlf=true).
+models/testdata/* text eol=lf
+
 static/api-doc/* linguist-vendored
 static/bootstrap/* linguist-vendored
 static/css/* linguist-vendored
